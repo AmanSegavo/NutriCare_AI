@@ -34,6 +34,13 @@ SUMBER = {
         "source_url": "https://github.com/intanypurbasari/food-nutrition/tree/main/data_raw",
         "notes": "Data mentah dari repo di source_url; dibersihkan di notebooks/01_food_dataset_exploration.ipynb",
     },
+
+        "TKPI2026": {
+        "dataset_name": "TKPI (scrape panganku.org, 2026)",
+        "source_url": "https://www.panganku.org/",
+        "notes": "Dibersihkan di notebooks/02_data_cleaning_eda.ipynb",
+    },
+
     "MyFCD": {
         "dataset_name": "Malaysian Food Composition Database (MyFCD)",
         "source_url": "https://github.com/intanypurbasari/food-nutrition/tree/main/data_raw",
