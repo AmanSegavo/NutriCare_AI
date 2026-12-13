@@ -1,2 +1,4 @@
 pandas
 psycopg[binary]
+fastapi
+uvicorn
