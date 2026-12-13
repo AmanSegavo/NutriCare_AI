@@ -53,7 +53,23 @@ KOLOM_WAJIB = [
     "carbohydrates_g", "fiber_g", "fat_g", "source_name",
     "basis_amount_g", "quality_status",
 ]
-GIZI = ["calories_kcal", "carbohydrates_g", "fiber_g", "fat_g"]
+GIZI = [
+    "calories_kcal",
+    "carbohydrates_g",
+    "fiber_g",
+    "fat_g",
+    "total_protein_g",
+    "animal_protein_g",
+    "plant_protein_g",
+]
+
+KOLOM_WAJIB += [
+    "food_type",
+    "latin_name",
+    "total_protein_g",
+    "animal_protein_g",
+    "plant_protein_g",
+]
 
 
 def baca_env(path):
@@ -140,55 +156,135 @@ def impor(cur, df):
             )
             sumber[nama] = cur.fetchone()[0]
 
-    # 3. Makanan + profil gizi, satu baris CSV = satu makanan dari satu sumber
+
+    # 3. Incremental food and nutrition import
     baru = diperbarui = sama = 0
+
     for r in df.itertuples(index=False):
         source_id = sumber[r.source_name]
         category_id = kategori.get(r.category)
-        gizi = [angka(getattr(r, k)) for k in GIZI]
+
+        food_type = None if pd.isna(r.food_type) else str(r.food_type)
+        latin_name = None if pd.isna(r.latin_name) else str(r.latin_name)
+
+        food_values = (
+            category_id,
+            r.food_name,
+            food_type,
+            latin_name,
+        )
+
+        nutrition_columns = [
+            "basis_amount_g",
+            *GIZI,
+            "quality_status",
+        ]
+
+        nutrition_values = (
+            angka(r.basis_amount_g),
+            *[angka(getattr(r, col)) for col in GIZI],
+            r.quality_status,
+        )
 
         cur.execute(
-            """SELECT nutrition_profile_id, food_id FROM food_nutrition_profiles
-               WHERE source_id = %s AND source_record_ref = %s""",
+            """
+            SELECT nutrition_profile_id, food_id
+            FROM food_nutrition_profiles
+            WHERE source_id = %s
+              AND source_record_ref = %s
+            """,
             (source_id, r.source_record_ref),
         )
+
         ada = cur.fetchone()
 
         if ada is None:
             cur.execute(
-                """INSERT INTO food_items (category_id, food_name) VALUES (%s, %s)
-                   RETURNING food_id""",
-                (category_id, r.food_name),
+                """
+                INSERT INTO food_items
+                    (category_id, food_name, food_type, latin_name)
+                VALUES (%s, %s, %s, %s)
+                RETURNING food_id
+                """,
+                food_values,
             )
+
             food_id = cur.fetchone()[0]
-            cur.execute(
-                """INSERT INTO food_nutrition_profiles
-                   (food_id, source_id, basis_amount_g, calories_kcal, carbohydrates_g,
-                    fiber_g, fat_g, source_record_ref, quality_status)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                (food_id, source_id, int(r.basis_amount_g), *gizi,
-                 r.source_record_ref, r.quality_status),
+
+            columns = [
+                "food_id",
+                "source_id",
+                "source_record_ref",
+                *nutrition_columns,
+            ]
+
+            values = (
+                food_id,
+                source_id,
+                r.source_record_ref,
+                *nutrition_values,
             )
+
+            placeholders = ", ".join(["%s"] * len(columns))
+
+            cur.execute(
+                f"""
+                INSERT INTO food_nutrition_profiles
+                    ({", ".join(columns)})
+                VALUES ({placeholders})
+                """,
+                values,
+            )
+
             baru += 1
             continue
 
         profile_id, food_id = ada
+
         cur.execute(
-            """UPDATE food_items SET category_id = %s, food_name = %s, updated_at = now()
-               WHERE food_id = %s AND (category_id, food_name) IS DISTINCT FROM (%s, %s)""",
-            (category_id, r.food_name, food_id, category_id, r.food_name),
+            """
+            UPDATE food_items
+            SET category_id = %s,
+                food_name = %s,
+                food_type = %s,
+                latin_name = %s,
+                updated_at = now()
+            WHERE food_id = %s
+              AND (category_id, food_name, food_type, latin_name)
+                  IS DISTINCT FROM (%s, %s, %s, %s)
+            """,
+            (*food_values, food_id, *food_values),
         )
+
         berubah = cur.rowcount
-        cur.execute(
-            """UPDATE food_nutrition_profiles
-               SET calories_kcal = %s, carbohydrates_g = %s, fiber_g = %s, fat_g = %s,
-                   quality_status = %s, updated_at = now()
-               WHERE nutrition_profile_id = %s
-                 AND (calories_kcal, carbohydrates_g, fiber_g, fat_g, quality_status)
-                     IS DISTINCT FROM (%s, %s, %s, %s, %s)""",
-            (*gizi, r.quality_status, profile_id, *gizi, r.quality_status),
+
+        assignments = ", ".join(
+            f"{col} = %s" for col in nutrition_columns
         )
+
+        columns = ", ".join(nutrition_columns)
+
+        placeholders = ", ".join(
+            ["%s"] * len(nutrition_columns)
+        )
+
+        cur.execute(
+            f"""
+            UPDATE food_nutrition_profiles
+            SET {assignments}, updated_at = now()
+            WHERE nutrition_profile_id = %s
+              AND ({columns})
+                  IS DISTINCT FROM ({placeholders})
+            """,
+            (
+                *nutrition_values,
+                profile_id,
+                *nutrition_values,
+            ),
+        )
+
         berubah += cur.rowcount
+
         if berubah:
             diperbarui += 1
         else:
