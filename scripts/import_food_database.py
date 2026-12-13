@@ -1,16 +1,22 @@
-"""Muat data/processed/makanan.csv ke PostgreSQL.
 
-Cara pakai (dari folder mana saja):
-    docker compose up -d
-    python scripts/import_food_database.py
+"""Import data/processed/makanan.csv into PostgreSQL.
 
-Syarat:
-    - Container db sedang jalan (127.0.0.1:5433, lihat docker-compose.yml).
-    - .env berisi satu baris: POSTGRES_PASSWORD=...  (atau set di environment).
-    - makanan.csv sudah dibuat oleh notebooks/01_food_dataset_exploration.ipynb.
+Usage:
+    Run from the project root:
 
-Script ini aman dijalankan berulang kali: data yang sama tidak diduplikasi,
-dan baris yang nilainya berubah di CSV akan diperbarui.
+        docker compose up -d
+        python scripts/import_food_database.py
+
+Requirements:
+    - PostgreSQL container is running on 127.0.0.1:5433.
+    - POSTGRES_PASSWORD is configured in .env or environment variables.
+    - The processed food dataset is available at data/processed/makanan.csv.
+
+The import is idempotent:
+    - New records are inserted.
+    - Existing records are updated when values change.
+    - Unchanged records are preserved.
+    - Existing records absent from the CSV are not deleted.
 """
 
 import os
@@ -21,39 +27,53 @@ from pathlib import Path
 import pandas as pd
 import psycopg
 
+
+# Project configuration
+
 ROOT = Path(__file__).resolve().parents[1]
+
 CSV_PATH = ROOT / "data" / "processed" / "makanan.csv"
+
 SCHEMA_PATH = ROOT / "backend" / "app" / "database" / "schema.sql"
+
 ENV_PATH = ROOT / ".env"
 
-# Keterangan sumber data. license_name sengaja dikosongkan: lisensinya belum
-# dipastikan (lihat "Open Design Decisions" di docs/database_design.md).
-SUMBER = {
-    "TKPI": {
-        "dataset_name": "Tabel Komposisi Pangan Indonesia (TKPI)",
-        "source_url": "https://github.com/intanypurbasari/food-nutrition/tree/main/data_raw",
-        "notes": "Data mentah dari repo di source_url; dibersihkan di notebooks/01_food_dataset_exploration.ipynb",
-    },
 
-        "TKPI2026": {
-        "dataset_name": "TKPI (scrape panganku.org, 2026)",
+# Dataset source configuration
+
+SOURCE = {
+    "TKPI2026": {
+        "dataset_name": "TKPI (Panganku.org scraped dataset, 2026)",
         "source_url": "https://www.panganku.org/",
-        "notes": "Dibersihkan di notebooks/02_data_cleaning_eda.ipynb",
-    },
-
-    "MyFCD": {
-        "dataset_name": "Malaysian Food Composition Database (MyFCD)",
-        "source_url": "https://github.com/intanypurbasari/food-nutrition/tree/main/data_raw",
-        "notes": "Data mentah dari repo di source_url; dibersihkan di notebooks/01_food_dataset_exploration.ipynb",
-    },
+        "notes": "Processed in notebooks/02_data_cleaning_eda.ipynb",
+    }
 }
 
-KOLOM_WAJIB = [
-    "source_record_ref", "food_name", "category", "calories_kcal",
-    "carbohydrates_g", "fiber_g", "fat_g", "source_name",
-    "basis_amount_g", "quality_status",
+
+# Required dataset columns
+
+REQUIRED_COLUMNS = [
+    "source_record_ref",
+    "food_name",
+    "food_type",
+    "latin_name",
+    "category",
+    "calories_kcal",
+    "total_protein_g",
+    "animal_protein_g",
+    "plant_protein_g",
+    "fat_g",
+    "carbohydrates_g",
+    "fiber_g",
+    "quality_status",
+    "source_name",
+    "basis_amount_g",
 ]
-GIZI = [
+
+
+# Nutrient columns
+
+NUTRIENT_COLUMNS = [
     "calories_kcal",
     "carbohydrates_g",
     "fiber_g",
@@ -63,153 +83,293 @@ GIZI = [
     "plant_protein_g",
 ]
 
-KOLOM_WAJIB += [
-    "food_type",
-    "latin_name",
-    "total_protein_g",
-    "animal_protein_g",
-    "plant_protein_g",
-]
 
+def read_env(path):
+    """Read KEY=VALUE configuration from an environment file."""
 
-def baca_env(path):
-    """Baca baris KEY=VALUE dari .env. Baris lain (perintah, komentar) diabaikan."""
-    nilai = {}
+    values = {}
+
     if path.exists():
-        for baris in path.read_text(encoding="utf-8-sig").splitlines():
-            m = re.fullmatch(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*", baris)
-            if m:
-                nilai[m.group(1)] = m.group(2).strip("\"'")
-    return nilai
+        for line in path.read_text(
+            encoding="utf-8-sig"
+        ).splitlines():
+
+            match = re.fullmatch(
+                r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*",
+                line,
+            )
+
+            if match:
+                values[match.group(1)] = (
+                    match.group(2).strip("\"'")
+                )
+
+    return values
 
 
-def angka(x):
-    """NaN -> None, selain itu float dibulatkan 3 desimal (sesuai NUMERIC(10,3))."""
-    return None if pd.isna(x) else round(float(x), 3)
+def normalize_number(value):
+    """Convert missing values to None and round numeric values."""
+
+    if pd.isna(value):
+        return None
+
+    return round(float(value), 3)
 
 
-def sambung():
-    env = baca_env(ENV_PATH)
-    password = os.environ.get("POSTGRES_PASSWORD") or env.get("POSTGRES_PASSWORD")
+def connect_database():
+    """Establish a connection to the PostgreSQL database."""
+
+    env = read_env(ENV_PATH)
+
+    password = (
+        os.environ.get("POSTGRES_PASSWORD")
+        or env.get("POSTGRES_PASSWORD")
+    )
+
     if not password:
         sys.exit(
-            "POSTGRES_PASSWORD tidak ditemukan. Isi .env dengan SATU baris:\n"
-            "    POSTGRES_PASSWORD=passwordmu"
+            "POSTGRES_PASSWORD was not found.\n"
+            "Configure the password in the .env file."
         )
+
     try:
         return psycopg.connect(
-            host=os.environ.get("POSTGRES_HOST", "127.0.0.1"),
-            port=int(os.environ.get("POSTGRES_PORT", "5433")),
-            user=os.environ.get("POSTGRES_USER", "nutricare"),
-            dbname=os.environ.get("POSTGRES_DB", "nutricare"),
+            host=os.environ.get(
+                "POSTGRES_HOST", "127.0.0.1"
+            ),
+            port=int(
+                os.environ.get("POSTGRES_PORT", "5433")
+            ),
+            user=os.environ.get(
+                "POSTGRES_USER", "nutricare"
+            ),
+            dbname=os.environ.get(
+                "POSTGRES_DB", "nutricare"
+            ),
             password=password,
             connect_timeout=5,
         )
-    except psycopg.OperationalError as e:
+
+    except psycopg.OperationalError as error:
         sys.exit(
-            f"Gagal konek ke Postgres: {e}\n"
-            "Cek: (1) docker compose up -d sudah jalan, (2) password sama dengan yang\n"
-            "dipakai saat volume pgdata pertama dibuat. Kalau beda dan datanya boleh\n"
-            "dibuang: docker compose down -v, lalu up lagi."
+            f"Failed to connect to PostgreSQL: {error}\n"
+            "Verify that the PostgreSQL container is running "
+            "and the database credentials are correct."
         )
 
 
-def muat_csv():
-    df = pd.read_csv(CSV_PATH)
-    hilang = [c for c in KOLOM_WAJIB if c not in df.columns]
-    if hilang:
-        sys.exit(f"Kolom di {CSV_PATH.name} kurang: {hilang}")
-    sumber_asing = set(df["source_name"]) - set(SUMBER)
-    if sumber_asing:
-        sys.exit(f"source_name belum terdaftar di SUMBER: {sumber_asing}")
-    kembar = df.duplicated(["source_name", "source_record_ref"]).sum()
-    if kembar:
-        sys.exit(f"Ada {kembar} baris dengan (source_name, source_record_ref) kembar di CSV.")
+def load_csv():
+    """Load and validate the processed food dataset."""
+
+    if not CSV_PATH.exists():
+        sys.exit(f"Dataset not found: {CSV_PATH}")
+
+    df = pd.read_csv(
+        CSV_PATH,
+        dtype={"source_record_ref": str},
+    )
+
+    missing_columns = [
+        column
+        for column in REQUIRED_COLUMNS
+        if column not in df.columns
+    ]
+
+    if missing_columns:
+        sys.exit(
+            f"Missing required columns: {missing_columns}"
+        )
+
+    unknown_sources = (
+        set(df["source_name"]) - set(SOURCE)
+    )
+
+    if unknown_sources:
+        sys.exit(
+            f"Unregistered data sources: {unknown_sources}"
+        )
+
+    # Validate required record identifiers.
+
+    for column in ["source_record_ref", "food_name"]:
+        invalid = (
+            df[column].isna()
+            | df[column].astype(str).str.strip().eq("")
+        )
+
+        if invalid.any():
+            sys.exit(
+                f"Invalid or missing values in {column}: "
+                f"{invalid.sum()}"
+            )
+
+    duplicate_count = df.duplicated(
+        ["source_name", "source_record_ref"]
+    ).sum()
+
+    if duplicate_count:
+        sys.exit(
+            f"Found {duplicate_count} duplicate source records."
+        )
+
     return df
 
 
-def impor(cur, df):
-    # 1. Kategori
-    kategori = {}
-    for nama in sorted(df["category"].dropna().unique()):
-        cur.execute(
-            """INSERT INTO food_categories (category_name) VALUES (%s)
-               ON CONFLICT (category_name) DO UPDATE SET category_name = EXCLUDED.category_name
-               RETURNING category_id""",
-            (nama,),
+def import_data(cursor, df):
+    """Import food categories, sources, and nutrition records."""
+
+    # 1. Import food categories.
+
+    categories = {}
+
+    for name in sorted(
+        df["category"].dropna().unique()
+    ):
+
+        cursor.execute(
+            """
+            INSERT INTO food_categories (category_name)
+            VALUES (%s)
+
+            ON CONFLICT (category_name)
+            DO UPDATE SET
+                category_name = EXCLUDED.category_name
+
+            RETURNING category_id
+            """,
+            (name,),
         )
-        kategori[nama] = cur.fetchone()[0]
 
-    # 2. Sumber data (tabel ini tidak punya UNIQUE, jadi cek dulu manual)
-    sumber = {}
-    for nama in sorted(df["source_name"].unique()):
-        cur.execute("SELECT source_id FROM nutrition_data_sources WHERE source_name = %s", (nama,))
-        baris = cur.fetchone()
-        if baris:
-            sumber[nama] = baris[0]
+        categories[name] = cursor.fetchone()[0]
+
+    # 2. Register nutrition data sources.
+
+    sources = {}
+
+    for name in sorted(df["source_name"].unique()):
+
+        cursor.execute(
+            """
+            SELECT source_id
+            FROM nutrition_data_sources
+            WHERE source_name = %s
+            """,
+            (name,),
+        )
+
+        row = cursor.fetchone()
+
+        if row:
+            sources[name] = row[0]
+
         else:
-            s = SUMBER[nama]
-            cur.execute(
-                """INSERT INTO nutrition_data_sources (source_name, dataset_name, source_url, notes)
-                   VALUES (%s, %s, %s, %s) RETURNING source_id""",
-                (nama, s["dataset_name"], s["source_url"], s["notes"]),
+            source_config = SOURCE[name]
+
+            cursor.execute(
+                """
+                INSERT INTO nutrition_data_sources (
+                    source_name,
+                    dataset_name,
+                    source_url,
+                    notes
+                )
+                VALUES (%s, %s, %s, %s)
+
+                RETURNING source_id
+                """,
+                (
+                    name,
+                    source_config["dataset_name"],
+                    source_config["source_url"],
+                    source_config["notes"],
+                ),
             )
-            sumber[nama] = cur.fetchone()[0]
 
+            sources[name] = cursor.fetchone()[0]
 
-    # 3. Incremental food and nutrition import
-    baru = diperbarui = sama = 0
+    # 3. Incremental food and nutrition import.
 
-    for r in df.itertuples(index=False):
-        source_id = sumber[r.source_name]
-        category_id = kategori.get(r.category)
+    inserted = 0
+    updated = 0
+    unchanged = 0
 
-        food_type = None if pd.isna(r.food_type) else str(r.food_type)
-        latin_name = None if pd.isna(r.latin_name) else str(r.latin_name)
+    for record in df.itertuples(index=False):
+
+        source_id = sources[record.source_name]
+
+        category_id = categories.get(record.category)
+
+        food_type = (
+            None
+            if pd.isna(record.food_type)
+            else str(record.food_type)
+        )
+
+        latin_name = (
+            None
+            if pd.isna(record.latin_name)
+            else str(record.latin_name)
+        )
 
         food_values = (
             category_id,
-            r.food_name,
+            record.food_name,
             food_type,
             latin_name,
         )
 
         nutrition_columns = [
             "basis_amount_g",
-            *GIZI,
+            *NUTRIENT_COLUMNS,
             "quality_status",
         ]
 
         nutrition_values = (
-            angka(r.basis_amount_g),
-            *[angka(getattr(r, col)) for col in GIZI],
-            r.quality_status,
+            normalize_number(record.basis_amount_g),
+            *[
+                normalize_number(getattr(record, column))
+                for column in NUTRIENT_COLUMNS
+            ],
+            record.quality_status,
         )
 
-        cur.execute(
+        cursor.execute(
             """
-            SELECT nutrition_profile_id, food_id
+            SELECT
+                nutrition_profile_id,
+                food_id
             FROM food_nutrition_profiles
             WHERE source_id = %s
               AND source_record_ref = %s
             """,
-            (source_id, r.source_record_ref),
+            (
+                source_id,
+                record.source_record_ref,
+            ),
         )
 
-        ada = cur.fetchone()
+        existing_record = cursor.fetchone()
 
-        if ada is None:
-            cur.execute(
+        # Insert new food records.
+
+        if existing_record is None:
+
+            cursor.execute(
                 """
-                INSERT INTO food_items
-                    (category_id, food_name, food_type, latin_name)
+                INSERT INTO food_items (
+                    category_id,
+                    food_name,
+                    food_type,
+                    latin_name
+                )
                 VALUES (%s, %s, %s, %s)
+
                 RETURNING food_id
                 """,
                 food_values,
             )
 
-            food_id = cur.fetchone()[0]
+            food_id = cursor.fetchone()[0]
 
             columns = [
                 "food_id",
@@ -221,45 +381,65 @@ def impor(cur, df):
             values = (
                 food_id,
                 source_id,
-                r.source_record_ref,
+                record.source_record_ref,
                 *nutrition_values,
             )
 
-            placeholders = ", ".join(["%s"] * len(columns))
+            placeholders = ", ".join(
+                ["%s"] * len(columns)
+            )
 
-            cur.execute(
+            cursor.execute(
                 f"""
-                INSERT INTO food_nutrition_profiles
-                    ({", ".join(columns)})
+                INSERT INTO food_nutrition_profiles (
+                    {", ".join(columns)}
+                )
                 VALUES ({placeholders})
                 """,
                 values,
             )
 
-            baru += 1
+            inserted += 1
             continue
 
-        profile_id, food_id = ada
+        # Update existing food records only when values change.
 
-        cur.execute(
+        profile_id, food_id = existing_record
+
+        cursor.execute(
             """
             UPDATE food_items
-            SET category_id = %s,
+
+            SET
+                category_id = %s,
                 food_name = %s,
                 food_type = %s,
                 latin_name = %s,
                 updated_at = now()
+
             WHERE food_id = %s
-              AND (category_id, food_name, food_type, latin_name)
-                  IS DISTINCT FROM (%s, %s, %s, %s)
+              AND (
+                  category_id,
+                  food_name,
+                  food_type,
+                  latin_name
+              )
+              IS DISTINCT FROM (%s, %s, %s, %s)
             """,
-            (*food_values, food_id, *food_values),
+            (
+                *food_values,
+                food_id,
+                *food_values,
+            ),
         )
 
-        berubah = cur.rowcount
+        affected_rows = cursor.rowcount
+
+        # Update existing nutrition profiles.
 
         assignments = ", ".join(
-            f"{col} = %s" for col in nutrition_columns
+            f"{column} = %s"
+            for column in nutrition_columns
         )
 
         columns = ", ".join(nutrition_columns)
@@ -268,11 +448,16 @@ def impor(cur, df):
             ["%s"] * len(nutrition_columns)
         )
 
-        cur.execute(
+        cursor.execute(
             f"""
             UPDATE food_nutrition_profiles
-            SET {assignments}, updated_at = now()
+
+            SET
+                {assignments},
+                updated_at = now()
+
             WHERE nutrition_profile_id = %s
+
               AND ({columns})
                   IS DISTINCT FROM ({placeholders})
             """,
@@ -283,35 +468,80 @@ def impor(cur, df):
             ),
         )
 
-        berubah += cur.rowcount
+        affected_rows += cursor.rowcount
 
-        if berubah:
-            diperbarui += 1
+        if affected_rows:
+            updated += 1
         else:
-            sama += 1
+            unchanged += 1
 
-    return baru, diperbarui, sama
+    return inserted, updated, unchanged
 
 
 def main():
-    df = muat_csv()
-    print(f"CSV: {len(df)} baris dari {CSV_PATH.name}")
+    """Execute the food database import pipeline."""
 
-    with sambung() as conn:  # commit otomatis kalau sukses, rollback kalau error
-        with conn.cursor() as cur:
-            cur.execute(SCHEMA_PATH.read_text(encoding="utf-8"))  # idempotent (IF NOT EXISTS)
-            baru, diperbarui, sama = impor(cur, df)
-            print(f"Baru: {baru} | diperbarui: {diperbarui} | tidak berubah: {sama}")
+    df = load_csv()
 
-            cur.execute(
-                """SELECT s.source_name, p.quality_status, count(*)
-                   FROM food_nutrition_profiles p
-                   JOIN nutrition_data_sources s USING (source_id)
-                   GROUP BY 1, 2 ORDER BY 1, 2"""
+    print("=" * 60)
+    print("NUTRICARE AI - FOOD DATABASE IMPORT")
+    print("=" * 60)
+
+    print(f"Dataset: {CSV_PATH.name}")
+    print(f"Total records: {len(df)}")
+
+    with connect_database() as connection:
+
+        with connection.cursor() as cursor:
+
+            # Initialize and synchronize the database schema.
+
+            cursor.execute(
+                SCHEMA_PATH.read_text(encoding="utf-8")
             )
-            print("\nIsi database sekarang (sumber, status kualitas, jumlah):")
-            for sumber, status, jumlah in cur.fetchall():
-                print(f"  {sumber:<6} {status:<13} {jumlah}")
+
+            # Execute incremental data ingestion.
+
+            inserted, updated, unchanged = import_data(
+                cursor, df
+            )
+
+            print("\nIMPORT SUMMARY")
+            print(f"Inserted  : {inserted}")
+            print(f"Updated   : {updated}")
+            print(f"Unchanged : {unchanged}")
+
+            # Retrieve database statistics.
+
+            cursor.execute(
+                """
+                SELECT
+                    s.source_name,
+                    p.quality_status,
+                    COUNT(*) AS total_records
+
+                FROM food_nutrition_profiles p
+
+                JOIN nutrition_data_sources s
+                    USING (source_id)
+
+                GROUP BY 1, 2
+                ORDER BY 1, 2
+                """
+            )
+
+            print("\nDATABASE STATISTICS")
+
+            for source, status, total in cursor.fetchall():
+
+                print(
+                    f"{source:<12} "
+                    f"{status:<15} "
+                    f"{total}"
+                )
+
+    print("\nImport completed successfully.")
+    print("=" * 60)
 
 
 if __name__ == "__main__":
