@@ -1,4 +1,5 @@
 pandas
 psycopg[binary]
+great-expectations==0.18.19
 fastapi
 uvicorn
