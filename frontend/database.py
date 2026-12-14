@@ -7,6 +7,8 @@ from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
+import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
 
 from backend.app.services.portion_estimation.estimator import (
     NUTRIENT_COLUMNS,
@@ -27,11 +29,24 @@ MIGRATION_PATH = (
 )
 
 
-def _connect() -> psycopg.Connection[dict[str, Any]]:
+def _database_url() -> str | None:
     database_url = os.getenv("DATABASE_URL")
     if not database_url:
+        try:
+            database_url = st.secrets.get("DATABASE_URL") or st.secrets.get(
+                "database", {}
+            ).get("url")
+        except StreamlitSecretNotFoundError:
+            database_url = None
+    return database_url
+
+
+def _connect() -> psycopg.Connection[dict[str, Any]]:
+    database_url = _database_url()
+    if not database_url:
         raise RuntimeError(
-            "DATABASE_URL belum diatur. Atur koneksi PostgreSQL sebelum menjalankan aplikasi."
+            "DATABASE_URL belum diatur. Atur environment variable atau "
+            "[database].url di Streamlit Secrets."
         )
     return psycopg.connect(database_url, row_factory=dict_row)
 

@@ -85,6 +85,16 @@ def normalize_text(value):
 
 def connect_database() -> psycopg.Connection:
     """Establish a connection to the PostgreSQL database."""
+    database_url = os.environ.get("DATABASE_URL")
+    if database_url:
+        try:
+            return psycopg.connect(database_url, connect_timeout=5)
+        except psycopg.OperationalError as error:
+            sys.exit(
+                f"Failed to connect to the configured DATABASE_URL: {error}\n"
+                "Verify that the managed PostgreSQL database is reachable."
+            )
+
     env = read_env(ENV_PATH)
 
     password = (
