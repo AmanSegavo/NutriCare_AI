@@ -1,4 +1,4 @@
-"""Portion & Nutrient Estimator based on TKPI 100g reference values."""
+"""Estimate portion nutrients from the food row's reference weight."""
 
 import numpy as np
 import pandas as pd
@@ -14,19 +14,22 @@ NUTRIENT_COLUMNS = [
 
 
 def calculate_item_nutrition(foods_row: dict, portion_grams: float) -> dict:
-    """Scale 100g TKPI nutrient values to the actual portion weight in grams.
-    foods is the name of TKPI 2026 reference table in PostgreSQL """
+    """Scale food-row nutrient values to the actual portion weight in grams."""
     if portion_grams < 0:
         raise ValueError("portion_grams cannot be negative.")
 
-    scale = portion_grams / 100.0
+    basis_amount_g = float(foods_row.get("basis_amount_g", 100.0))
+    if basis_amount_g <= 0:
+        raise ValueError("basis_amount_g must be greater than zero.")
+
+    scale = portion_grams / basis_amount_g
     scaled_nutrients = {
         col: float(np.round(float(foods_row.get(col, 0.0)) * scale, 2))
         for col in NUTRIENT_COLUMNS
     }
 
     return {
-        "food_name": foods_row.get("nama_pangan", "Unknown"),
+        "food_name": foods_row.get("food_name", foods_row.get("nama_pangan", "Unknown")),
         "portion_grams": float(np.round(portion_grams, 2)),
         **scaled_nutrients,
     }
@@ -37,7 +40,7 @@ def estimate_meal_nutrition(matched_ingredients: list[dict]) -> dict:
 
     Args:
         matched_ingredients: List of dicts, each containing:
-            - 'foods_row': dict of 100g nutrient values from PostgreSQL TKPI
+            - 'foods_row': food dict whose nutrients are per 'basis_amount_g'
             - 'portion_grams': float estimated or user-edited weight in grams
     """
     if not matched_ingredients:
