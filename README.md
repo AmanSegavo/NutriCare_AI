@@ -65,3 +65,13 @@ Our system is currently divided into several components:
 4. Sign in with Google. A new account is saved on first sign-in and must complete the profile form before any other page is available.
 
 Food search currently uses a simple case-insensitive substring match against the PostgreSQL `foods` table. Food photos are only displayed as a reference; no image model is connected. The nutrition assistant is rule-based and is not a trained NLP model. To allow meal logging, the selected food must have complete nutrient values in the database.
+
+### Local demo shortcut
+
+For a local demo without Google sign-in, start the frontend with the opt-in flag:
+
+```bash
+NUTRICARE_DEMO_MODE=true docker compose up -d frontend
+```
+
+The demo button is disabled by default and should not be enabled on a public deployment. Demo sessions share one local account and use a sample profile; do not enter personal data.

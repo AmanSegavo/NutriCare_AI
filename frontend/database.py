@@ -64,6 +64,22 @@ def upsert_google_user(google_sub: str, email: str, display_name: str) -> dict[s
     return row
 
 
+def upsert_demo_user() -> dict[str, Any]:
+    user = upsert_google_user("local-demo", "demo@localhost", "Demo Lokal")
+    if get_user_profile(user["user_id"]) is None:
+        save_user_profile(
+            user["user_id"],
+            {
+                "age": 28,
+                "gender": "female",
+                "height_m": 1.65,
+                "weight_kg": 60.0,
+                "activity_level": "moderately_active",
+            },
+        )
+    return user
+
+
 def get_user_profile(user_id: int) -> dict[str, Any] | None:
     with _connect() as connection:
         return connection.execute(

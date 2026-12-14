@@ -1,5 +1,6 @@
 """NutriCare Streamlit application entry point."""
 
+import os
 from typing import Any
 
 import psycopg
@@ -10,6 +11,7 @@ from frontend.database import (
     get_user_profile,
     initialize_database,
     upsert_google_user,
+    upsert_demo_user,
 )
 from frontend.pages import (
     dashboard,
@@ -28,10 +30,24 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+DEMO_MODE_ENABLED = os.getenv("NUTRICARE_DEMO_MODE", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
+
 
 @st.cache_resource(show_spinner=False)
 def _initialize_database() -> None:
     initialize_database()
+
+
+def _start_demo_session() -> None:
+    st.session_state["demo_mode_active"] = True
+
+
+def _end_demo_session() -> None:
+    st.session_state.pop("demo_mode_active", None)
 
 
 def _google_login_is_configured() -> bool:
@@ -62,10 +78,20 @@ def _render_login() -> None:
     )
     st.caption("Daftar dan masuk menggunakan akun Google. Tidak ada password aplikasi.")
 
+    if DEMO_MODE_ENABLED:
+        st.warning(
+            "Mode demo lokal menggunakan satu akun bersama. Jangan masukkan data pribadi."
+        )
+        st.button(
+            "Masuk demo",
+            type="primary",
+            on_click=_start_demo_session,
+        )
+
     if _google_login_is_configured():
         st.button(
             "Daftar / masuk dengan Google",
-            type="primary",
+            type="secondary" if DEMO_MODE_ENABLED else "primary",
             on_click=st.login,
         )
     else:
@@ -104,11 +130,31 @@ def _get_authenticated_user() -> dict[str, Any] | None:
     return None
 
 
-if not getattr(st.user, "is_logged_in", False):
+demo_session_active = (
+    DEMO_MODE_ENABLED and st.session_state.get("demo_mode_active", False)
+)
+if not demo_session_active and not getattr(st.user, "is_logged_in", False):
     _render_login()
     st.stop()
 
-authenticated_user = _get_authenticated_user()
+if demo_session_active:
+    try:
+        _initialize_database()
+        authenticated_user = upsert_demo_user()
+    except RuntimeError as error:
+        st.error(str(error))
+        st.stop()
+    except OSError:
+        st.error("File migrasi database tidak ditemukan. Periksa instalasi aplikasi.")
+        st.stop()
+    except psycopg.Error:
+        st.error(
+            "Tidak dapat menyiapkan akun demo di PostgreSQL. Periksa koneksi database."
+        )
+        st.stop()
+else:
+    authenticated_user = _get_authenticated_user()
+
 if authenticated_user is None:
     st.stop()
 
@@ -127,6 +173,8 @@ st.session_state["daily_targets"] = targets
 
 st.sidebar.title("🥗 NutriCare")
 st.sidebar.caption(authenticated_user["email"])
+if demo_session_active:
+    st.sidebar.warning("Mode demo lokal")
 page_name = st.sidebar.radio(
     "Menu",
     [
@@ -138,7 +186,10 @@ page_name = st.sidebar.radio(
     ],
 )
 st.sidebar.divider()
-st.sidebar.button("Keluar", on_click=st.logout)
+if demo_session_active:
+    st.sidebar.button("Keluar demo", on_click=_end_demo_session)
+else:
+    st.sidebar.button("Keluar", on_click=st.logout)
 
 try:
     if page_name == "Ringkasan harian":
