@@ -3,6 +3,7 @@ from datetime import date
 import pytest
 
 from backend.app.services.portion_estimation.estimator import NUTRIENT_COLUMNS
+from frontend import database
 from frontend.database import add_meal_entry
 from frontend.pages.nutrition_consultation import answer_question
 
@@ -41,3 +42,25 @@ def test_meal_logging_rejects_food_with_missing_nutrients_before_database_write(
             food=food,
             portion_grams=100,
         )
+
+
+def test_database_url_falls_back_to_streamlit_secrets(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(
+        database.st,
+        "secrets",
+        {"database": {"url": "postgresql://example/food"}},
+    )
+
+    assert database._database_url() == "postgresql://example/food"
+
+
+def test_database_url_prefers_environment_variable(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://environment/food")
+    monkeypatch.setattr(
+        database.st,
+        "secrets",
+        {"database": {"url": "postgresql://example/food"}},
+    )
+
+    assert database._database_url() == "postgresql://environment/food"
