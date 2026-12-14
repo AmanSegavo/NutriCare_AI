@@ -1,0 +1,14 @@
+.git
+.gitignore
+.env
+.streamlit/secrets.toml
+.venv
+venv/
+notebooks/
+data/
+infra/
+__pycache__/
+*.pyc
+*.pyo
+*.ipynb
+.pytest_cache/
