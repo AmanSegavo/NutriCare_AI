@@ -1,3 +1,5 @@
+import os
+import psycopg
 from fastapi import FastAPI
 
 app = FastAPI(
@@ -5,7 +7,6 @@ app = FastAPI(
     description="AI-powered Nutrition Analysis and Consultation System",
     version="0.1.0"
 )
-
 
 @app.get("/", tags=["System"])
 def root():
@@ -15,9 +16,24 @@ def root():
         "version": "0.1.0"
     }
 
-
 @app.get("/health", tags=["System"])
 def health_check():
     return {
         "status": "healthy"
     }
+
+@app.get("/health/db", tags=["System"])
+def health_check_db():
+    db_url = os.getenv("DATABASE_URL")
+    if not db_url:
+        return {"status": "error", "message": "DATABASE_URL tidak ditemukan"}
+    try:
+        # Coba koneksi ke database
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1;")
+                result = cur.fetchone()
+                if result and result[0] == 1:
+                    return {"status": "healthy", "database": "connected"}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}

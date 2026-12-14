@@ -1,0 +1,14 @@
+.git
+.gitignore
+__pycache__
+*.pyc
+*.pyo
+.env
+.venv
+venv/
+notebooks/
+data/
+infra/
+frontend/
+*.ipynb
+.pytest_cache
