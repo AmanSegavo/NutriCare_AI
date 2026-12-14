@@ -194,10 +194,10 @@ Main attributes:
 
 Meal categories may include:
 
-- Breakfast
-- Lunch
-- Dinner
-- Snacks
+- Breakfast with 25% total daily calories;
+- Lunch with 30% total daily calories;
+- Dinner with 25% total daily calories;
+- Snacks with 10% total daily calories;
 
 ## 3.7 Food Portion
 
@@ -272,6 +272,7 @@ Main attributes:
 | user_id | Associated user |
 | summary_date | Date of nutritional summary |
 | total_calories | Total calorie intake |
+| total_protein | Total protein intake |
 | total_carbohydrates | Total carbohydrate intake |
 | total_fiber | Total fiber intake |
 | total_fat | Total fat intake |
@@ -376,6 +377,7 @@ Nutrient\ Intake =
 The calculation is applied independently to:
 
 - Calories
+- Protein (Total protein)
 - Carbohydrates
 - Fiber
 - Fat
