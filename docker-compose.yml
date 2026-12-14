@@ -11,8 +11,8 @@ services:
       - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./infra/postgres/init-airflow-db.sh:/docker-entrypoint-initdb.d/init-airflow-db.sh
-      - ./infra/postgres/init-nutricare-tables.sql:/docker-entrypoint-initdb.d/init-nutricare-tables.sql
+      - ./infra/postgres/init-airflow-db.sh:/docker-entrypoint-initdb.d/01-init-airflow-db.sh:ro
+      - ./backend/app/database/schema.sql:/docker-entrypoint-initdb.d/02-schema.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U nutricare"]
       interval: 3s
@@ -37,6 +37,11 @@ services:
       - AIRFLOW__CORE__FERNET_KEY=aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV1wX2yZ3aB4c=
       - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=true
       - AIRFLOW__CORE__LOAD_EXAMPLES=false
+      - POSTGRES_HOST=db
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=nutricare
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=nutricare
     ports:
       - "8080:8080"
     volumes:
@@ -44,11 +49,12 @@ services:
       - ./infra/airflow/logs:/opt/airflow/logs
       - ./infra/airflow/plugins:/opt/airflow/plugins
       - ./data:/opt/airflow/data
+      - ./scripts:/opt/airflow/scripts
+      - ./backend:/opt/airflow/backend
     command: >
-      bash -c "airflow db migrate && 
-               airflow users create --username admin --firstname Admin --lastname Admin --role Admin --email admin@example.com --password admin && 
-               airflow webserver & 
-               airflow scheduler"
+      bash -c "airflow db migrate &&
+               (airflow users create --username admin --firstname Admin --lastname Admin --role Admin --email admin@example.com --password admin || true) &&
+               (airflow webserver & airflow scheduler & wait)"
     depends_on:
       db:
         condition: service_healthy
