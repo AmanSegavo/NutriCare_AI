@@ -4,4 +4,4 @@ great-expectations==0.18.19
 fastapi
 uvicorn
 numpy
-streamlit
+streamlit>=1.42

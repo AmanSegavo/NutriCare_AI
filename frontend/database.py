@@ -1,0 +1,210 @@
+"""Database access for user profiles, food search, and meal tracking."""
+
+import os
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import psycopg
+from psycopg.rows import dict_row
+
+from backend.app.services.portion_estimation.estimator import (
+    NUTRIENT_COLUMNS,
+    calculate_item_nutrition,
+)
+
+
+FOOD_COLUMNS = ", ".join(
+    ["food_code", "food_name", "basis_amount_g", *NUTRIENT_COLUMNS]
+)
+MIGRATION_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "backend"
+    / "app"
+    / "database"
+    / "migrations"
+    / "002_user_profiles_and_meal_entries.sql"
+)
+
+
+def _connect() -> psycopg.Connection[dict[str, Any]]:
+    database_url = os.getenv("DATABASE_URL")
+    if not database_url:
+        raise RuntimeError(
+            "DATABASE_URL belum diatur. Atur koneksi PostgreSQL sebelum menjalankan aplikasi."
+        )
+    return psycopg.connect(database_url, row_factory=dict_row)
+
+
+def initialize_database() -> None:
+    """Apply the idempotent application tables migration."""
+    migration_sql = MIGRATION_PATH.read_text(encoding="utf-8")
+    with _connect() as connection:
+        for statement in migration_sql.split(";"):
+            if statement.strip():
+                connection.execute(statement)
+
+
+def upsert_google_user(google_sub: str, email: str, display_name: str) -> dict[str, Any]:
+    with _connect() as connection:
+        row = connection.execute(
+            """
+            INSERT INTO app_users (google_sub, email, display_name)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (google_sub) DO UPDATE
+            SET email = EXCLUDED.email,
+                display_name = EXCLUDED.display_name,
+                updated_at = NOW()
+            RETURNING user_id, email, display_name
+            """,
+            (google_sub, email, display_name),
+        ).fetchone()
+    if row is None:
+        raise RuntimeError("Google account could not be saved to PostgreSQL.")
+    return row
+
+
+def get_user_profile(user_id: int) -> dict[str, Any] | None:
+    with _connect() as connection:
+        return connection.execute(
+            """
+            SELECT age, gender, height_m, weight_kg, activity_level
+            FROM user_profiles
+            WHERE user_id = %s
+            """,
+            (user_id,),
+        ).fetchone()
+
+
+def save_user_profile(user_id: int, profile: dict[str, Any]) -> None:
+    with _connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO user_profiles
+                (user_id, age, gender, height_m, weight_kg, activity_level)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (user_id) DO UPDATE
+            SET age = EXCLUDED.age,
+                gender = EXCLUDED.gender,
+                height_m = EXCLUDED.height_m,
+                weight_kg = EXCLUDED.weight_kg,
+                activity_level = EXCLUDED.activity_level,
+                updated_at = NOW()
+            """,
+            (
+                user_id,
+                profile["age"],
+                profile["gender"],
+                profile["height_m"],
+                profile["weight_kg"],
+                profile["activity_level"],
+            ),
+        )
+
+
+def search_foods(query: str, limit: int = 50) -> list[dict[str, Any]]:
+    with _connect() as connection:
+        return connection.execute(
+            f"""
+            SELECT {FOOD_COLUMNS}
+            FROM foods
+            WHERE food_name ILIKE %s
+            ORDER BY food_name
+            LIMIT %s
+            """,
+            (f"%{query.strip()}%", limit),
+        ).fetchall()
+
+
+def get_food(food_code: str) -> dict[str, Any] | None:
+    with _connect() as connection:
+        return connection.execute(
+            f"SELECT {FOOD_COLUMNS} FROM foods WHERE food_code = %s",
+            (food_code,),
+        ).fetchone()
+
+
+def add_meal_entry(
+    user_id: int,
+    entry_date: date,
+    meal_type: str,
+    food: dict[str, Any],
+    portion_grams: float,
+) -> dict[str, Any]:
+    if portion_grams <= 0:
+        raise ValueError("Berat porsi harus lebih besar dari 0 gram.")
+
+    missing_nutrients = [
+        column for column in NUTRIENT_COLUMNS if food.get(column) is None
+    ]
+    if missing_nutrients:
+        raise ValueError(
+            "Data nutrisi makanan belum lengkap: " + ", ".join(missing_nutrients)
+        )
+
+    item_nutrition = calculate_item_nutrition(food, portion_grams)
+    with _connect() as connection:
+        row = connection.execute(
+            """
+            INSERT INTO meal_entries (
+                user_id, entry_date, meal_type, food_code, food_name, portion_grams,
+                energy_kcal, total_protein_g, fat_g, carbohydrate_g, fiber_g
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING entry_id
+            """,
+            (
+                user_id,
+                entry_date,
+                meal_type,
+                food["food_code"],
+                item_nutrition["food_name"],
+                portion_grams,
+                *(item_nutrition[column] for column in NUTRIENT_COLUMNS),
+            ),
+        ).fetchone()
+    if row is None:
+        raise RuntimeError("Meal entry was not returned after saving.")
+    return row
+
+
+def get_meal_entries(user_id: int, entry_date: date) -> list[dict[str, Any]]:
+    with _connect() as connection:
+        return connection.execute(
+            """
+            SELECT entry_id, meal_type, food_name, portion_grams,
+                   energy_kcal, total_protein_g, fat_g, carbohydrate_g, fiber_g
+            FROM meal_entries
+            WHERE user_id = %s AND entry_date = %s
+            ORDER BY created_at, entry_id
+            """,
+            (user_id, entry_date),
+        ).fetchall()
+
+
+def get_daily_totals(user_id: int, entry_date: date) -> dict[str, float]:
+    columns = ", ".join(
+        f"COALESCE(SUM({column}), 0)::float AS {column}"
+        for column in NUTRIENT_COLUMNS
+    )
+    with _connect() as connection:
+        row = connection.execute(
+            f"""
+            SELECT {columns}
+            FROM meal_entries
+            WHERE user_id = %s AND entry_date = %s
+            """,
+            (user_id, entry_date),
+        ).fetchone()
+    if row is None:
+        raise RuntimeError("Daily nutrition totals could not be calculated.")
+    return row
+
+
+def delete_meal_entry(user_id: int, entry_id: int) -> bool:
+    with _connect() as connection:
+        result = connection.execute(
+            "DELETE FROM meal_entries WHERE user_id = %s AND entry_id = %s",
+            (user_id, entry_id),
+        )
+    return result.rowcount == 1

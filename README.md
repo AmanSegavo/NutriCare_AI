@@ -11,14 +11,14 @@
 
 **NutriCare AI** is an AI-powered Nutrition Analysis and Consultation System. It is designed to help users track their daily nutritional intake, calculate their Body Mass Index (BMI), Basal Metabolic Rate (BMR), Total Daily Energy Expenditure (TDEE), and get personalized meal portion recommendations based on their physical profile.
 
-## ✨ Features (Planned & In-Progress)
+## ✨ Features
 
 - **Data Pipeline:** Automated scraping and cleaning of Indonesian food nutrition data (TKPI) using Apache Airflow and Great Expectations.
 - **Nutrition Engine:** Calculates BMR, TDEE, daily macronutrient targets, and meal-by-meal portions using the Mifflin-St Jeor equation.
-- **Backend API:** FastAPI-based REST API to serve nutrition calculations and user profile data.
-- **Food Recognition (Planned):** Image-based food identification using CNN/LLM.
-- **AI Nutritionist Chatbot (Planned):** Conversational AI for personalized diet consultations.
-- **Frontend (Planned):** Interactive web application using Streamlit.
+- **Google Sign-in:** Streamlit OpenID Connect login; new accounts must complete a profile before using the app.
+- **Daily Tracking:** Search the food database by name, enter a portion, and view daily nutrient totals and history.
+- **Simple Nutrition Assistant:** Rule-based answers from logged intake while no NLP model is connected.
+- **Planned AI:** Image recognition and model-backed nutrition consultation are not connected yet.
 
 ## 🏗️ Architecture
 
@@ -26,16 +26,42 @@ Our system is currently divided into several components:
 1. **Database (PostgreSQL):** Stores the cleaned Indonesian food nutrition data (`foods` table).
 2. **Orchestration (Apache Airflow):** Manages the data pipeline (validation & import).
 3. **Backend (FastAPI):** Handles the core logic (Nutrition Engine) and serves data to the frontend.
-4. **Frontend (Streamlit):** User interface (in development).
+4. **Frontend (Streamlit):** Google sign-in, profile onboarding, food search, and daily nutrition tracking.
 
 ## 🚀 How to Run Locally
 
 ### Prerequisites
 - Docker & Docker Compose installed on your machine.
 - Git installed.
+- Python 3.12 with the project dependencies installed (needed for the food-data import).
 
 ### Installation Steps
 1. Clone the repository:
    ```bash
    git clone https://github.com/AmanSegavo/NutriCare_AI.git
    cd NutriCare_AI
+   ```
+
+2. Configure Google sign-in:
+   - Create a Google OAuth **Web application** client.
+   - Add `http://localhost:8501/oauth2callback` as an authorized redirect URI.
+   - Copy the example secrets file and fill in the values from Google Cloud:
+     ```bash
+     cp .streamlit/secrets.toml.example .streamlit/secrets.toml
+     ```
+   - Keep `secrets.toml` private; it is ignored by Git. Do not send the client secret in chat.
+
+3. Ensure `.env` contains `POSTGRES_PASSWORD`, start PostgreSQL, and load the food table:
+   ```bash
+   docker compose up -d db
+   python scripts/import_food_database.py
+   ```
+   Then start the frontend:
+   ```bash
+   docker compose up --build -d frontend
+   ```
+   Open [http://localhost:8501](http://localhost:8501). The app creates its profile and meal-tracking tables on first authenticated use.
+
+4. Sign in with Google. A new account is saved on first sign-in and must complete the profile form before any other page is available.
+
+Food search currently uses a simple case-insensitive substring match against the PostgreSQL `foods` table. Food photos are only displayed as a reference; no image model is connected. The nutrition assistant is rule-based and is not a trained NLP model. To allow meal logging, the selected food must have complete nutrient values in the database.

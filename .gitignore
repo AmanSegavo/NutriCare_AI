@@ -6,3 +6,4 @@ __pycache__/
 data/processed/
 infra/airflow/logs/
 .vscode/
+.streamlit/secrets.toml

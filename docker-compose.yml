@@ -28,6 +28,20 @@ services:
       db:
         condition: service_healthy
 
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://nutricare:${POSTGRES_PASSWORD}@db:5432/nutricare
+    ports:
+      - "127.0.0.1:8501:8501"
+    volumes:
+      - ./.streamlit:/app/.streamlit:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
   airflow:
     build: ./infra/airflow
     user: "50000:0"
