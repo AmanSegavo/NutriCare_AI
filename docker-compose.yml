@@ -24,7 +24,7 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env to your PostgreSQL connection URL}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
 
   frontend:
     build:
@@ -92,7 +92,8 @@ services:
     environment:
       - AIRFLOW__CORE__EXECUTOR=LocalExecutor
       - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=${AIRFLOW_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL in .env to your PostgreSQL connection URL}}
-      - AIRFLOW__CORE__FERNET_KEY=aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV1wX2yZ3aB4c=
+      - AIRFLOW__CORE__FERNET_KEY=${AIRFLOW_FERNET_KEY:?Set AIRFLOW_FERNET_KEY in .env}
+      - AIRFLOW__WEBSERVER__SECRET_KEY=${AIRFLOW_SECRET_KEY:?Set AIRFLOW_SECRET_KEY in .env}
       - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=true
       - AIRFLOW__CORE__LOAD_EXAMPLES=false
       - DATABASE_URL=${DATABASE_URL:?Set DATABASE_URL in .env to your PostgreSQL connection URL}
@@ -116,7 +117,7 @@ services:
 
     command: >
       bash -c "airflow db migrate &&
-               (airflow users create --username admin --firstname Admin --lastname Admin --role Admin --email admin@example.com --password admin || true) &&
+               (airflow users create --username admin --firstname Admin --lastname Admin --role Admin --email admin@example.com --password \"${AIRFLOW_ADMIN_PASSWORD}\" || true) &&
                (airflow webserver & airflow scheduler & wait)"
 
 volumes:
