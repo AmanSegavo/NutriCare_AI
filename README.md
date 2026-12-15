@@ -6,6 +6,7 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-green?style=flat-square&logo=fastapi)
 ![Apache Airflow](https://img.shields.io/badge/Airflow-2.9.1-red?style=flat-square&logo=apache-airflow)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-blue?style=flat-square&logo=postgresql)
+![License](https://img.shields.io/badge/License-MIT-green.svg)
 
 NutriCare is a nutrition-tracking prototype. It helps users record meals, review daily nutrient intake, and estimate nutrition targets from their profile. Its guidance is for general information only and is not a medical diagnosis or a substitute for professional care.
 
@@ -221,3 +222,7 @@ Inference runs on CPU and downloads public model weights on first use. SigLIP sc
 ```bash
 python -m pytest -q
 ```
+
+## License
+
+The original project source code is licensed under the [MIT License](./LICENSE). This does not relicense third-party materials such as the TKPI dataset, pretrained model weights, Openverse images, or dependencies; follow their respective terms and retain required attribution.
