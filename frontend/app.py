@@ -2,6 +2,9 @@
 
 import psycopg
 import streamlit as st
+from pathlib import Path
+
+LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
 
 from frontend.authentication import (
     hash_password,
@@ -22,7 +25,7 @@ from frontend.nutrition import get_daily_targets
 
 st.set_page_config(
     page_title="NutriCare",
-    page_icon="🥗",
+    page_icon=str(LOGO_PATH),
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -141,12 +144,10 @@ def _render_signup_form() -> None:
 
 
 def _render_authentication() -> None:
-    st.title("🥗 NutriCare")
+    st.image(str(LOGO_PATH), width=130)
+
+    st.title("NutriCare")
     st.subheader("Pantau pola makan dan nutrisi harianmu")
-    st.caption(
-        "Buat akun dengan username dan password. Profil wajib dilengkapi "
-        "sebelum fitur aplikasi dapat digunakan."
-    )
     mode = st.radio(
         "Akun",
         ["Masuk", "Buat akun"],
@@ -197,7 +198,7 @@ def main() -> None:
     targets = get_daily_targets(profile)
     st.session_state["daily_targets"] = targets
 
-    st.sidebar.title("🥗 NutriCare")
+    st.sidebar.image(str(LOGO_PATH), width=130)
     st.sidebar.caption(f"@{authenticated_user['username']}")
     page_name = st.sidebar.radio(
         "Menu",

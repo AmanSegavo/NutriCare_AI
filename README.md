@@ -1,5 +1,9 @@
 # NutriCare AI
 
+<p align="center">
+  <img src="assets/logo.png" alt="NutriCare Logo" width="180">
+</p>
+
 ![Status](https://img.shields.io/badge/Status-Work%20In%20Progress-orange?style=for-the-badge)
 ![Version](https://img.shields.io/badge/Version-0.1.0-blue?style=for-the-badge)
 ![Python](https://img.shields.io/badge/Python-3.12-blue?style=flat-square&logo=python)
