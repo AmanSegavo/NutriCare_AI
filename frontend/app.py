@@ -14,9 +14,7 @@ from frontend.database import (
     upsert_demo_user,
 )
 from frontend.pages import (
-    dashboard,
     food_reognition,
-    nutrition_consultation,
     nutrition_tracking,
     user_profile,
 )
@@ -178,10 +176,8 @@ if demo_session_active:
 page_name = st.sidebar.radio(
     "Menu",
     [
-        "Ringkasan harian",
-        "Cari & catat makanan",
+        "Beranda",
         "Riwayat asupan",
-        "Asisten sederhana",
         "Profil",
     ],
 )
@@ -192,14 +188,10 @@ else:
     st.sidebar.button("Keluar", on_click=st.logout)
 
 try:
-    if page_name == "Ringkasan harian":
-        dashboard.render(authenticated_user, profile)
-    elif page_name == "Cari & catat makanan":
+    if page_name == "Beranda":
         food_reognition.render(authenticated_user, profile)
     elif page_name == "Riwayat asupan":
         nutrition_tracking.render(authenticated_user, profile)
-    elif page_name == "Asisten sederhana":
-        nutrition_consultation.render(authenticated_user, profile)
     else:
         user_profile.render(authenticated_user, profile)
 except psycopg.Error:

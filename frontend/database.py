@@ -147,6 +147,28 @@ def search_foods(query: str, limit: int = 50) -> list[dict[str, Any]]:
         ).fetchall()
 
 
+def search_foods_by_category(
+    category: str,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    if limit < 1:
+        raise ValueError("limit must be greater than zero.")
+    columns = ", ".join(
+        ["food_code", "food_name", "food_category", "basis_amount_g", *NUTRIENT_COLUMNS]
+    )
+    with _connect() as connection:
+        return connection.execute(
+            f"""
+            SELECT {columns}
+            FROM foods
+            WHERE food_category = %s
+            ORDER BY food_name
+            LIMIT %s
+            """,
+            (category, limit),
+        ).fetchall()
+
+
 def get_food(food_code: str) -> dict[str, Any] | None:
     with _connect() as connection:
         return connection.execute(
