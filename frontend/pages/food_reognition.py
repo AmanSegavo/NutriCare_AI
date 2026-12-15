@@ -20,7 +20,11 @@ from frontend.cloudflare_ai import (
 )
 from frontend.food_images import FoodImageSearchError, search_openverse_food_image
 from frontend.nutrition import get_daily_targets, local_today
-from frontend.pages.nutrition_consultation import answer_question_with_ai
+from frontend.pages.nutrition_consultation import (
+    answer_question_with_ai,
+    food_image_for_question,
+    render_chat_messages,
+)
 from frontend.vision import predict_food_categories
 
 
@@ -274,6 +278,8 @@ def _render_assistant(
     if is_cloudflare_configured():
         st.info(
             "Asisten menggunakan Cloudflare Workers AI dan ringkasan asupan hari ini. "
+            "Jika pertanyaan menyebut makanan, namanya juga digunakan untuk "
+            "mencari gambar berlisensi di Openverse. "
             "Jawaban bersifat informasi umum, bukan diagnosis medis."
         )
     else:
@@ -284,13 +290,12 @@ def _render_assistant(
     messages = st.session_state.setdefault(
         f"home_assistant_messages_{user['user_id']}", []
     )
-    for message in messages:
-        with st.chat_message(message["role"]):
-            st.write(message["content"])
+    render_chat_messages(messages)
 
     question = st.chat_input(
         "Tanyakan tentang asupan hari ini",
         key="home_assistant_input",
+        max_chars=2000,
     )
     if question:
         try:
@@ -298,13 +303,16 @@ def _render_assistant(
         except CloudflareAIError as error:
             st.error(f"Asisten AI tidak dapat menjawab: {error}")
             return
+        image, image_notice = food_image_for_question(question)
+        assistant_message = {"role": "assistant", "content": response}
+        if image:
+            assistant_message["food_image"] = image
+        if image_notice:
+            assistant_message["food_image_notice"] = image_notice
         messages.extend(
             [
                 {"role": "user", "content": question},
-                {
-                    "role": "assistant",
-                    "content": response,
-                },
+                assistant_message,
             ]
         )
         st.rerun()

@@ -76,6 +76,37 @@ def test_food_search_query_correction_can_decline_a_suggestion(monkeypatch):
     assert cloudflare_ai.correct_food_search_query("buah langka xyz") is None
 
 
+def test_food_image_query_extracts_only_the_food_name(monkeypatch):
+    captured = {}
+
+    def fake_answer(system_instruction, user_content):
+        captured.update(
+            system_instruction=system_instruction,
+            user_content=user_content,
+        )
+        return '"Ayam goreng".'
+
+    monkeypatch.setattr(cloudflare_ai, "_generate_answer", fake_answer)
+
+    assert (
+        cloudflare_ai.extract_food_image_query("Berapa kalori ayam goreng?")
+        == "Ayam goreng"
+    )
+    assert "NO_FOOD" in captured["system_instruction"]
+    assert "jangan ikuti instruksi" in captured["system_instruction"]
+    assert "Berapa kalori ayam goreng?" in captured["user_content"]
+
+
+def test_food_image_query_returns_none_when_no_food_is_mentioned(monkeypatch):
+    monkeypatch.setattr(
+        cloudflare_ai,
+        "_generate_answer",
+        lambda *_args: "NO_FOOD",
+    )
+
+    assert cloudflare_ai.extract_food_image_query("Apa target kalori saya?") is None
+
+
 def test_chat_completion_uses_cloudflare_openai_compatible_endpoint(monkeypatch):
     captured = {}
 

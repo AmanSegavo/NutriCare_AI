@@ -4,6 +4,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from frontend import food_images
+from frontend.pages import nutrition_consultation
 
 
 class FakeResponse:
@@ -111,3 +112,118 @@ def test_openverse_api_failures_are_reported_without_provider_details(monkeypatc
         match="Openverse could not complete the image search",
     ):
         food_images.search_openverse_food_image("ayam test")
+
+
+def test_food_image_for_question_returns_licensed_image(monkeypatch):
+    image = {
+        "image_url": "https://upload.wikimedia.org/example.jpg",
+        "source_url": "https://commons.wikimedia.org/wiki/File:Ayam.jpg",
+        "license": "CC BY 4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Photo by Test creator.",
+    }
+    monkeypatch.setattr(
+        nutrition_consultation,
+        "is_cloudflare_configured",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        nutrition_consultation,
+        "extract_food_image_query",
+        lambda _question: "Ayam goreng",
+    )
+    monkeypatch.setattr(
+        nutrition_consultation,
+        "search_openverse_food_image",
+        lambda _food_name: image,
+    )
+
+    result, notice = nutrition_consultation.food_image_for_question(
+        "Berapa kalori ayam goreng?"
+    )
+
+    assert result == {"food_name": "Ayam goreng", **image}
+    assert notice is None
+
+
+def test_food_image_for_question_skips_non_food_queries(monkeypatch):
+    monkeypatch.setattr(
+        nutrition_consultation,
+        "is_cloudflare_configured",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        nutrition_consultation,
+        "extract_food_image_query",
+        lambda _question: None,
+    )
+
+    assert nutrition_consultation.food_image_for_question(
+        "Apa target kalori saya?"
+    ) == (None, None)
+
+
+def test_chat_history_renders_food_image_and_attribution(monkeypatch):
+    rendered = {}
+
+    class FakeMessage:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def fake_chat_message(role):
+        rendered["role"] = role
+        return FakeMessage()
+
+    monkeypatch.setattr(
+        nutrition_consultation.st,
+        "chat_message",
+        fake_chat_message,
+    )
+    monkeypatch.setattr(
+        nutrition_consultation.st,
+        "write",
+        lambda content: rendered.setdefault("content", content),
+    )
+    monkeypatch.setattr(
+        nutrition_consultation.st,
+        "image",
+        lambda image_url, **kwargs: rendered.update(
+            image_url=image_url,
+            caption=kwargs["caption"],
+        ),
+    )
+    monkeypatch.setattr(
+        nutrition_consultation.st,
+        "caption",
+        lambda content: rendered.setdefault("attribution", content),
+    )
+    monkeypatch.setattr(
+        nutrition_consultation.st,
+        "markdown",
+        lambda content: rendered.setdefault("links", content),
+    )
+
+    nutrition_consultation.render_chat_messages(
+        [
+            {
+                "role": "assistant",
+                "content": "Ayam goreng adalah...",
+                "food_image": {
+                    "food_name": "Ayam goreng",
+                    "image_url": "https://upload.wikimedia.org/example.jpg",
+                    "source_url": "https://commons.wikimedia.org/wiki/File:Ayam.jpg",
+                    "license": "CC BY 4.0",
+                    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+                    "attribution": "Photo by Test creator.",
+                },
+            }
+        ]
+    )
+
+    assert rendered["image_url"] == "https://upload.wikimedia.org/example.jpg"
+    assert rendered["caption"] == "Ayam goreng"
+    assert rendered["attribution"] == "Photo by Test creator."
+    assert "CC BY 4.0" in rendered["links"]
