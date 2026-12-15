@@ -10,6 +10,11 @@ import numpy as np
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
+from frontend.cloudflare_ai import (
+    is_cloudflare_configured,
+    suggest_food_categories,
+)
+
 
 def rank_categories(
     scores: np.ndarray,
@@ -139,9 +144,16 @@ def _read_image(image_bytes: bytes) -> np.ndarray:
         return np.asarray(image)
 
 
-def predict_food_categories(image_bytes: bytes) -> list[dict[str, float | str]] | None:
-    """Return top category suggestions; None means no model is configured."""
+def predict_food_categories(
+    image_bytes: bytes,
+    mime_type: str = "image/jpeg",
+    categories: list[str] | None = None,
+) -> list[dict[str, float | str | None]] | None:
+    """Return category suggestions from Cloudflare AI or the configured local model."""
     image_values = _read_image(image_bytes)
+    if is_cloudflare_configured():
+        return suggest_food_categories(image_bytes, mime_type, categories or [])
+
     paths = _resolve_model_paths()
     if paths is None:
         return None

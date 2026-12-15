@@ -7,13 +7,15 @@ import streamlit as st
 from frontend.components.nutritions_summary import render_nutrition_summary
 from frontend.database import (
     add_meal_entry,
+    get_food_categories,
     get_daily_totals,
     get_meal_entries,
     search_foods,
     search_foods_by_category,
 )
+from frontend.cloudflare_ai import CloudflareAIError, is_cloudflare_configured
 from frontend.nutrition import get_daily_targets, local_today
-from frontend.pages.nutrition_consultation import answer_question
+from frontend.pages.nutrition_consultation import answer_question_with_ai
 from frontend.vision import predict_food_categories
 
 
@@ -74,11 +76,19 @@ def _render_log_form(user: dict[str, Any], food: dict[str, Any], key: str) -> No
 
 def _render_photo_flow(user: dict[str, Any]) -> None:
     st.subheader("Kenali kategori dari foto")
-    st.caption(
-        "Foto diproses oleh model pada server aplikasi dan tidak disimpan. "
-        "CNN tidak memiliki kategori 'bukan makanan'; gambar nonmakanan tetap bisa "
-        "mendapat kandidat. Prediksi hanya saran—pastikan makanan benar sebelum mencatat."
-    )
+    if is_cloudflare_configured():
+        st.caption(
+            "Foto dikirim ke Cloudflare Workers AI untuk dianalisis; aplikasi tidak "
+            "menyimpannya. "
+            "Prediksi hanya saran—pastikan makanan benar sebelum mencatat."
+        )
+    else:
+        st.caption(
+            "Foto diproses oleh model pada server aplikasi dan tidak disimpan. "
+            "CNN tidak memiliki kategori 'bukan makanan'; gambar nonmakanan tetap "
+            "bisa mendapat kandidat. Prediksi hanya saran—pastikan makanan benar "
+            "sebelum mencatat."
+        )
     uploaded_image = st.file_uploader(
         "Unggah foto makanan",
         type=["jpg", "jpeg", "png", "webp"],
@@ -92,7 +102,11 @@ def _render_photo_flow(user: dict[str, Any]) -> None:
 
     image_bytes = uploaded_image.getvalue()
     try:
-        predictions = predict_food_categories(image_bytes)
+        predictions = predict_food_categories(
+            image_bytes,
+            uploaded_image.type,
+            get_food_categories(),
+        )
     except (FileNotFoundError, ImportError, OSError, RuntimeError, ValueError) as error:
         st.error(f"Model gambar tidak dapat digunakan: {error}")
         return
@@ -104,16 +118,30 @@ def _render_photo_flow(user: dict[str, Any]) -> None:
             "di tab Cari / input manual."
         )
         return
+    if not predictions:
+        st.info(
+            "Tidak ada kategori makanan yang dapat dikenali dari gambar ini. "
+            "Coba foto lain atau cari makanan secara manual."
+        )
+        return
 
-    st.write("Kandidat kategori (skor model, bukan probabilitas terkalibrasi):")
-    st.dataframe(
-        [
-            {"Kategori": item["label"], "Skor": f"{float(item['score']):.1%}"}
-            for item in predictions
-        ],
-        hide_index=True,
-        use_container_width=True,
-    )
+    if any(item["score"] is None for item in predictions):
+        st.write("Kategori yang disarankan AI (urut dari yang paling sesuai):")
+        st.dataframe(
+            [{"Kategori": item["label"]} for item in predictions],
+            hide_index=True,
+            use_container_width=True,
+        )
+    else:
+        st.write("Kandidat kategori (skor model, bukan probabilitas terkalibrasi):")
+        rows = []
+        for item in predictions:
+            row = {"Kategori": item["label"]}
+            score = item["score"]
+            if score is not None:
+                row["Skor"] = f"{float(score):.1%}"
+            rows.append(row)
+        st.dataframe(rows, hide_index=True, use_container_width=True)
     categories = [str(item["label"]) for item in predictions]
     selected_category = st.selectbox(
         "Pilih kategori yang paling sesuai",
@@ -170,10 +198,16 @@ def _render_assistant(
     targets: dict[str, float],
 ) -> None:
     st.subheader("Asisten nutrisi")
-    st.info(
-        "Asisten saat ini berbasis aturan sederhana, bukan LLM. "
-        "Coba tanyakan kalori, protein, karbohidrat, lemak, atau serat hari ini."
-    )
+    if is_cloudflare_configured():
+        st.info(
+            "Asisten menggunakan Cloudflare Workers AI dan ringkasan asupan hari ini. "
+            "Jawaban bersifat informasi umum, bukan diagnosis medis."
+        )
+    else:
+        st.info(
+            "Asisten berbasis aturan sederhana. Konfigurasikan token Cloudflare "
+            "Workers AI untuk mengaktifkan jawaban AI."
+        )
     messages = st.session_state.setdefault(
         f"home_assistant_messages_{user['user_id']}", []
     )
@@ -186,12 +220,17 @@ def _render_assistant(
         key="home_assistant_input",
     )
     if question:
+        try:
+            response = answer_question_with_ai(question, totals, targets)
+        except CloudflareAIError as error:
+            st.error(f"Asisten AI tidak dapat menjawab: {error}")
+            return
         messages.extend(
             [
                 {"role": "user", "content": question},
                 {
                     "role": "assistant",
-                    "content": answer_question(question, totals, targets),
+                    "content": response,
                 },
             ]
         )

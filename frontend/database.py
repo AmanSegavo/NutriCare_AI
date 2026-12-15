@@ -185,6 +185,19 @@ def search_foods_by_category(
         ).fetchall()
 
 
+def get_food_categories() -> list[str]:
+    with _connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT DISTINCT food_category
+            FROM foods
+            WHERE food_category IS NOT NULL AND BTRIM(food_category) <> ''
+            ORDER BY food_category
+            """
+        ).fetchall()
+    return [str(row["food_category"]) for row in rows]
+
+
 def get_food(food_code: str) -> dict[str, Any] | None:
     with _connect() as connection:
         return connection.execute(

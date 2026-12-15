@@ -1,9 +1,10 @@
 services:
   db:
     image: postgres:17
+    profiles: ["local"]
     environment:
       POSTGRES_USER: nutricare
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development-only}
       POSTGRES_DB: nutricare
       POSTGRES_AIRFLOW_DB: airflow
       POSTGRES_AIRFLOW_USER: airflow
@@ -21,43 +22,82 @@ services:
   backend:
     build: .
     environment:
-      DATABASE_URL: postgresql://nutricare:${POSTGRES_PASSWORD}@db:5432/nutricare
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env to your PostgreSQL connection URL}
     ports:
       - "8000:8000"
-    depends_on:
-      db:
-        condition: service_healthy
 
   frontend:
     build:
       context: .
       dockerfile: frontend/Dockerfile
     environment:
-      DATABASE_URL: postgresql://nutricare:${POSTGRES_PASSWORD}@db:5432/nutricare
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env to your PostgreSQL connection URL}
+      CLOUDFLARE_API_TOKEN: ${API_KEY:-}
+      CLOUDFLARE_ACCOUNT_ID: ${ID:-}
     ports:
       - "127.0.0.1:8501:8501"
     volumes:
       - ./.streamlit:/app/.streamlit:ro
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.3
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.17.3
+    environment:
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+    ports:
+      - "127.0.0.1:5601:5601"
     depends_on:
-      db:
+      elasticsearch:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:5601/api/status >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+
+  aiven-ingest:
+    build:
+      context: .
+      dockerfile: infra/observability/ingest/Dockerfile
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env to your PostgreSQL connection URL}
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+      KIBANA_URL: http://kibana:5601
+      ELASTICSEARCH_SYNC_INTERVAL_SECONDS: "900"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      kibana:
+        condition: service_healthy
+    restart: unless-stopped
 
   airflow:
     build: ./infra/airflow
     user: "50000:0"
     environment:
       - AIRFLOW__CORE__EXECUTOR=LocalExecutor
-      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:${POSTGRES_PASSWORD}@db:5432/airflow
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=${AIRFLOW_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL in .env to your PostgreSQL connection URL}}
       - AIRFLOW__CORE__FERNET_KEY=aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV1wX2yZ3aB4c=
       - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=true
       - AIRFLOW__CORE__LOAD_EXAMPLES=false
-      - POSTGRES_HOST=db
-      - POSTGRES_PORT=5432
-      - POSTGRES_USER=nutricare
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-      - POSTGRES_DB=nutricare
+      - DATABASE_URL=${DATABASE_URL:?Set DATABASE_URL in .env to your PostgreSQL connection URL}
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./infra/airflow/dags:/opt/airflow/dags
       - ./infra/airflow/logs:/opt/airflow/logs
@@ -69,9 +109,7 @@ services:
       bash -c "airflow db migrate &&
                (airflow users create --username admin --firstname Admin --lastname Admin --role Admin --email admin@example.com --password admin || true) &&
                (airflow webserver & airflow scheduler & wait)"
-    depends_on:
-      db:
-        condition: service_healthy
 
 volumes:
   pgdata:
+  esdata:

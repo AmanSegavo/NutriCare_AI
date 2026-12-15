@@ -18,8 +18,8 @@
 - **Accounts:** Username/password signup and login; new accounts must complete a profile before using the app.
 - **Daily Tracking:** Search the food database by name, enter a portion, and view daily nutrient totals and history.
 - **Photo Suggestions:** Optionally run the trained CNN to suggest food categories; users must select a database food before logging.
-- **Simple Nutrition Assistant:** Rule-based answers from logged intake while no NLP model is connected.
-- **Planned AI:** The CNN is only a category suggestion prototype, and model-backed nutrition consultation is not connected yet.
+- **AI Nutrition Assistant:** Cloudflare Workers AI answers nutrition questions using the user's question and recorded daily intake.
+- **Photo Suggestions:** Cloudflare Workers AI can suggest food categories from uploaded images; users must select a database food before logging.
 
 ## 🏗️ Architecture
 
@@ -48,14 +48,16 @@ Our system is currently divided into several components:
      ```bash
      cp .streamlit/secrets.toml.example .streamlit/secrets.toml
      ```
-   - Keep `secrets.toml` private; it is ignored by Git. The vision model IDs are optional.
+   - Set `DATABASE_URL` in the root `.env` to the Aiven PostgreSQL connection URL, including `?sslmode=require`. Set `API_KEY` to a Cloudflare API token with Workers AI Read and Edit permissions and `ID` to the Cloudflare Account ID; Compose passes them only to the Streamlit server as `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Do not commit credentials or put them in browser code. Keep `.env` and `secrets.toml` private; they are ignored by Git. `AIRFLOW_DATABASE_URL` is optional and can point to a separate database for Airflow metadata; if omitted, Airflow uses `DATABASE_URL`. The vision model IDs are optional.
 
-3. Ensure `.env` contains `POSTGRES_PASSWORD`, start PostgreSQL, and load the food table:
+3. Start the Docker services and load the food table:
    ```bash
-   docker compose up -d db
+   docker compose up --build -d
    python scripts/import_food_database.py
    ```
-   Then start the frontend:
+   The backend, frontend, Airflow, and the read-only ingestion service connect to Aiven. The ingestion service snapshots the NutriCare application tables (`app_users`, `foods`, `meal_entries`, and `user_profiles`) into local Elasticsearch every 15 minutes and creates the `nutricare-*` Kibana Data View. It excludes credential fields such as password hashes and does not index Airflow metadata tables; profile and meal-history data is copied to local Elasticsearch. Elasticsearch has no authentication in this local setup and its published port is bound to localhost. Elasticsearch is available at [http://localhost:9200](http://localhost:9200), and Kibana at [http://localhost:5601](http://localhost:5601). Cloudflare Workers AI's `@cf/meta/llama-4-scout-17b-16e-instruct` model powers nutrition answers and food-photo category suggestions. Questions and daily nutrient summaries, plus uploaded food images, are sent to Cloudflare; review current Cloudflare pricing and data policies before use. To use the optional local PostgreSQL instead, set `DATABASE_URL` to the local service URL and start it with `docker compose --profile local up -d db`; set `POSTGRES_PASSWORD` in `.env` if you change the local default.
+
+   If you only need the frontend, start it with:
    ```bash
    docker compose up --build -d frontend
    ```
@@ -63,7 +65,7 @@ Our system is currently divided into several components:
 
 4. Create an account with a username and password. New accounts are directed to profile setup; app features remain locked until the profile is saved.
 
-Food search currently uses a simple case-insensitive substring match against the PostgreSQL `foods` table. The image model is optional and returns category suggestions only; its scores are not calibrated and it must not log a meal automatically. The latest reported evaluation was Top-1 0.410 and Top-3 0.695, so results need user confirmation. Uploaded images are processed in the app and are not saved. The nutrition assistant is rule-based, not a trained NLP model or LLM. Passwords are stored as salted PBKDF2 hashes; password reset is not available in this MVP. To allow meal logging, the selected food must have complete nutrient values in the database.
+Food search currently uses a simple case-insensitive substring match against the PostgreSQL `foods` table. Image recognition returns category suggestions only; its scores are not calibrated and it must not log a meal automatically. The latest reported CNN evaluation was Top-1 0.410 and Top-3 0.695, so results need user confirmation. The app does not persist uploaded photos. When Cloudflare AI is configured, food photos are sent to Cloudflare Workers AI for analysis; otherwise, the optional local CNN may be used. The nutrition assistant uses Cloudflare Workers AI when configured and falls back to simple rules otherwise. Passwords are stored as salted PBKDF2 hashes; password reset is not available in this MVP. To allow meal logging, the selected food must have complete nutrient values in the database.
 
 ### Local food-image review
 
@@ -95,8 +97,16 @@ Streamlit Community Cloud deploys the app directly from GitHub; it does not use 
 
 The app still needs a PostgreSQL database that is reachable from the hosted app. Provision a managed PostgreSQL database and import the TKPI food records by setting `DATABASE_URL` locally before running `python scripts/import_food_database.py`; the importer creates the `foods` table and accepts the hosted database URL. Do not commit that URL. On first signup/login, the app applies migrations `002_user_profiles_and_meal_entries.sql` and `003_username_password_auth.sql`; the database role must be allowed to create/alter the app tables. Add the connection URL as `[database].url` in the app's Streamlit Secrets.
 
-To enable photo suggestions, add `[vision].model_drive_file_id` and `[vision].metadata_drive_file_id` to Streamlit Secrets. These must be IDs for publicly accessible Google Drive files: the trained `.keras` model and its matching JSON metadata containing the ordered `classes` list. Locally, set `NUTRICARE_VISION_MODEL_PATH` and `NUTRICARE_VISION_METADATA_PATH` instead. Model download/inference uses the app server (CPU); Google Drive download quotas or Streamlit resource limits may prevent it from loading. Leave the model unconfigured to use search and manual logging without image inference.
+To enable Cloudflare AI, add the following to Streamlit Community Cloud's app Secrets, using your own Cloudflare credentials. The token must have Workers AI permissions; keep it private. The app uses the `@cf/meta/llama-4-scout-17b-16e-instruct` model for both text and image requests, and Cloudflare usage charges may apply.
 
-Users create their own username/password accounts; no Google OAuth client or callback URL is required. Keep the database URL and any future LLM API keys in Streamlit Secrets—not in GitHub. Existing Google-only accounts remain in the database, but their profile and meal history are not automatically transferred to new username/password accounts.
+```toml
+[cloudflare]
+api_token = "YOUR_CLOUDFLARE_API_TOKEN"
+account_id = "YOUR_CLOUDFLARE_ACCOUNT_ID"
+```
 
-The current nutrition calculations run directly in the Streamlit app; a separate FastAPI deployment is not required for this demo. When an LLM is added, call its API server-side from the app and read its API key from Streamlit Secrets.
+To enable the optional local photo model instead, add `[vision].model_drive_file_id` and `[vision].metadata_drive_file_id` to Streamlit Secrets. These must be IDs for publicly accessible Google Drive files: the trained `.keras` model and its matching JSON metadata containing the ordered `classes` list. Locally, set `NUTRICARE_VISION_MODEL_PATH` and `NUTRICARE_VISION_METADATA_PATH` instead. Model download/inference uses the app server (CPU); Google Drive download quotas or Streamlit resource limits may prevent it from loading. Leave both Cloudflare AI and the local model unconfigured to use search and manual logging without image inference.
+
+Users create their own username/password accounts; no Google OAuth client or callback URL is required. Keep the database URL and Cloudflare API token in Streamlit Secrets—not in GitHub. Existing Google-only accounts remain in the database, but their profile and meal history are not automatically transferred to new username/password accounts.
+
+The current nutrition calculations run directly in the Streamlit app; a separate FastAPI deployment is not required for this demo. Cloudflare Workers AI requests are made server-side; API credentials are never sent to the browser.
