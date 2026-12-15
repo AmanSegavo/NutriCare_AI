@@ -103,7 +103,7 @@ For TPU-based transfer learning and structured top-3 food predictions, use the [
 
 ### Deploy to Streamlit Community Cloud
 
-Streamlit Community Cloud deploys the app directly from GitHub; it does not use this repository's Dockerfiles or `docker-compose.yml`. Select `frontend/app.py` as the app entry point. Streamlit installs dependencies from `requirements.txt`.
+Streamlit Community Cloud deploys the app directly from GitHub; it does not use this repository's Dockerfiles or `docker-compose.yml`. Select the root `streamlit_app.py` as the app entry point; it forwards to the NutriCare frontend in `frontend/app.py`. Streamlit installs dependencies from `requirements.txt`.
 
 The app still needs a PostgreSQL database that is reachable from the hosted app. Provision a managed PostgreSQL database and import the TKPI food records by setting `DATABASE_URL` locally before running `python scripts/import_food_database.py`; the importer creates the `foods` table and accepts the hosted database URL. Do not commit that URL. On first sign-in, the app applies `backend/app/database/migrations/002_user_profiles_and_meal_entries.sql`; the database role must be allowed to create the app tables. Add the same connection URL as `[database].url` in the app's Streamlit Secrets.
 
