@@ -3,7 +3,7 @@
 Usage:
     Run from the project root:
 
-        python scripts/validate_food_dataset.py
+        python scripts/validate_food_data.py
 """
 
 import sys

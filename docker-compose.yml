@@ -112,6 +112,7 @@ services:
       - ./data:/opt/airflow/data
       - ./scripts:/opt/airflow/scripts
       - ./backend:/opt/airflow/backend
+      - ./gx:/opt/airflow/gx
 
     command: >
       bash -c "airflow db migrate &&
