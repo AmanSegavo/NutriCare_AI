@@ -1,23 +1,22 @@
 """NutriCare Streamlit application entry point."""
 
-import os
-from typing import Any
-
 import psycopg
 import streamlit as st
-from streamlit.errors import StreamlitSecretNotFoundError
 
+from frontend.authentication import (
+    hash_password,
+    normalize_username,
+    validate_password,
+    verify_password,
+)
 from frontend.database import (
+    create_user,
+    get_user_by_id,
+    get_user_by_username,
     get_user_profile,
     initialize_database,
-    upsert_google_user,
-    upsert_demo_user,
 )
-from frontend.pages import (
-    food_reognition,
-    nutrition_tracking,
-    user_profile,
-)
+from frontend.pages import food_reognition, nutrition_tracking, user_profile
 from frontend.nutrition import get_daily_targets
 
 
@@ -28,11 +27,12 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-DEMO_MODE_ENABLED = os.getenv("NUTRICARE_DEMO_MODE", "").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-}
+AUTHENTICATED_USER_ID = "authenticated_user_id"
+PASSWORD_WIDGET_KEYS = (
+    "login_password",
+    "signup_password",
+    "signup_password_confirmation",
+)
 
 
 @st.cache_resource(show_spinner=False)
@@ -40,161 +40,187 @@ def _initialize_database() -> None:
     initialize_database()
 
 
-def _start_demo_session() -> None:
-    st.session_state["demo_mode_active"] = True
-
-
-def _end_demo_session() -> None:
-    st.session_state.pop("demo_mode_active", None)
-
-
-def _google_login_is_configured() -> bool:
+def _database_ready() -> bool:
     try:
-        auth = st.secrets["auth"]
-    except (StreamlitSecretNotFoundError, KeyError):
+        _initialize_database()
+    except RuntimeError as error:
+        st.error(str(error))
         return False
-
-    required_values = (
-        "redirect_uri",
-        "cookie_secret",
-        "client_id",
-        "client_secret",
-        "server_metadata_url",
-    )
-    return all(
-        auth.get(key) and not str(auth.get(key)).startswith("YOUR_")
-        for key in required_values
-    )
+    except OSError:
+        st.error("File migrasi database tidak ditemukan. Periksa instalasi aplikasi.")
+        return False
+    except psycopg.Error:
+        st.error("Tidak dapat mengakses PostgreSQL. Periksa koneksi database.")
+        return False
+    return True
 
 
-def _render_login() -> None:
+def _render_login_form() -> None:
+    with st.form("login_form"):
+        username = st.text_input("Username", key="login_username", max_chars=32)
+        password = st.text_input(
+            "Password",
+            type="password",
+            max_chars=128,
+            key="login_password",
+        )
+        submitted = st.form_submit_button("Masuk", type="primary")
+
+    if not submitted:
+        return
+    try:
+        normalized_username = normalize_username(username)
+    except ValueError:
+        st.error("Username atau password salah.")
+        return
+    if not password or len(password) > 128:
+        st.error("Username atau password salah.")
+        return
+    if not _database_ready():
+        return
+
+    try:
+        user = get_user_by_username(normalized_username)
+    except psycopg.Error:
+        st.error("Tidak dapat memeriksa akun. Periksa koneksi PostgreSQL.")
+        return
+
+    if user is None or not verify_password(
+        password,
+        user.get("password_hash") or "",
+    ):
+        st.error("Username atau password salah.")
+        return
+
+    st.session_state[AUTHENTICATED_USER_ID] = user["user_id"]
+    st.rerun()
+
+
+def _render_signup_form() -> None:
+    with st.form("signup_form"):
+        username = st.text_input("Username", key="signup_username", max_chars=32)
+        password = st.text_input(
+            "Password (minimal 8 karakter)",
+            type="password",
+            max_chars=128,
+            key="signup_password",
+        )
+        password_confirmation = st.text_input(
+            "Ulangi password",
+            type="password",
+            max_chars=128,
+            key="signup_password_confirmation",
+        )
+        submitted = st.form_submit_button("Buat akun", type="primary")
+
+    if not submitted:
+        return
+    try:
+        normalized_username = normalize_username(username)
+        validate_password(password)
+    except ValueError as error:
+        st.error(str(error))
+        return
+    if password != password_confirmation:
+        st.error("Konfirmasi password tidak cocok.")
+        return
+    if not _database_ready():
+        return
+
+    try:
+        user = create_user(normalized_username, hash_password(password))
+    except ValueError as error:
+        st.error(str(error))
+        return
+    except psycopg.Error:
+        st.error("Akun tidak dapat dibuat. Periksa koneksi PostgreSQL.")
+        return
+
+    st.session_state[AUTHENTICATED_USER_ID] = user["user_id"]
+    st.rerun()
+
+
+def _render_authentication() -> None:
     st.title("🥗 NutriCare")
     st.subheader("Pantau pola makan dan nutrisi harianmu")
-    st.write(
-        "Cari makanan dari database, catat porsi, dan lihat ringkasan asupan "
-        "berdasarkan profilmu."
-    )
-    st.caption("Daftar dan masuk menggunakan akun Google. Tidak ada password aplikasi.")
-
-    if DEMO_MODE_ENABLED:
-        st.warning(
-            "Mode demo lokal menggunakan satu akun bersama. Jangan masukkan data pribadi."
-        )
-        st.button(
-            "Masuk demo",
-            type="primary",
-            on_click=_start_demo_session,
-        )
-
-    if _google_login_is_configured():
-        st.button(
-            "Daftar / masuk dengan Google",
-            type="secondary" if DEMO_MODE_ENABLED else "primary",
-            on_click=st.login,
-        )
-    else:
-        st.warning(
-            "Google sign-in belum dikonfigurasi. Siapkan kredensial OIDC di "
-            "`.streamlit/secrets.toml` menggunakan contoh `.streamlit/secrets.toml.example`."
-        )
     st.caption(
-        "Akun baru akan diminta melengkapi profil sebelum dapat membuka dashboard."
+        "Buat akun dengan username dan password. Profil wajib dilengkapi "
+        "sebelum fitur aplikasi dapat digunakan."
     )
-
-
-def _get_authenticated_user() -> dict[str, Any] | None:
-    google_sub = st.user.get("sub")
-    email = st.user.get("email")
-    if not google_sub or not email or not st.user.get("email_verified"):
-        st.error(
-            "Google tidak mengembalikan identitas akun terverifikasi yang diperlukan. "
-            "Coba masuk lagi dengan akun Google yang valid."
-        )
-        return None
-
-    display_name = st.user.get("name") or st.user.get("given_name") or email
-    try:
-        _initialize_database()
-        return upsert_google_user(str(google_sub), str(email), str(display_name))
-    except RuntimeError as error:
-        st.error(str(error))
-    except OSError:
-        st.error("File migrasi database tidak ditemukan. Periksa instalasi aplikasi.")
-    except psycopg.Error:
-        st.error(
-            "Tidak dapat menyimpan akun ke PostgreSQL. Periksa status database "
-            "dan konfigurasi DATABASE_URL."
-        )
-    return None
-
-
-demo_session_active = (
-    DEMO_MODE_ENABLED and st.session_state.get("demo_mode_active", False)
-)
-if not demo_session_active and not getattr(st.user, "is_logged_in", False):
-    _render_login()
-    st.stop()
-
-if demo_session_active:
-    try:
-        _initialize_database()
-        authenticated_user = upsert_demo_user()
-    except RuntimeError as error:
-        st.error(str(error))
-        st.stop()
-    except OSError:
-        st.error("File migrasi database tidak ditemukan. Periksa instalasi aplikasi.")
-        st.stop()
-    except psycopg.Error:
-        st.error(
-            "Tidak dapat menyiapkan akun demo di PostgreSQL. Periksa koneksi database."
-        )
-        st.stop()
-else:
-    authenticated_user = _get_authenticated_user()
-
-if authenticated_user is None:
-    st.stop()
-
-try:
-    profile = get_user_profile(authenticated_user["user_id"])
-except psycopg.Error:
-    st.error("Tidak dapat memuat profil dari PostgreSQL. Periksa koneksi database.")
-    st.stop()
-
-if profile is None:
-    user_profile.render(authenticated_user, None, onboarding=True)
-    st.stop()
-
-targets = get_daily_targets(profile)
-st.session_state["daily_targets"] = targets
-
-st.sidebar.title("🥗 NutriCare")
-st.sidebar.caption(authenticated_user["email"])
-if demo_session_active:
-    st.sidebar.warning("Mode demo lokal")
-page_name = st.sidebar.radio(
-    "Menu",
-    [
-        "Beranda",
-        "Riwayat asupan",
-        "Profil",
-    ],
-)
-st.sidebar.divider()
-if demo_session_active:
-    st.sidebar.button("Keluar demo", on_click=_end_demo_session)
-else:
-    st.sidebar.button("Keluar", on_click=st.logout)
-
-try:
-    if page_name == "Beranda":
-        food_reognition.render(authenticated_user, profile)
-    elif page_name == "Riwayat asupan":
-        nutrition_tracking.render(authenticated_user, profile)
+    mode = st.radio(
+        "Akun",
+        ["Masuk", "Buat akun"],
+        horizontal=True,
+        key="auth_mode",
+    )
+    if mode == "Masuk":
+        _render_login_form()
     else:
-        user_profile.render(authenticated_user, profile)
-except psycopg.Error:
-    st.error(
-        "Operasi database gagal. Periksa layanan PostgreSQL dan coba lagi."
+        _render_signup_form()
+    st.caption("Password disimpan dalam bentuk hash dan tidak dapat dibaca kembali.")
+
+
+def _logout() -> None:
+    st.session_state.pop(AUTHENTICATED_USER_ID, None)
+    st.session_state.pop("daily_targets", None)
+    for key in PASSWORD_WIDGET_KEYS:
+        st.session_state.pop(key, None)
+
+
+def main() -> None:
+    user_id = st.session_state.get(AUTHENTICATED_USER_ID)
+    if user_id is None:
+        _render_authentication()
+        return
+
+    for key in PASSWORD_WIDGET_KEYS:
+        st.session_state.pop(key, None)
+    if not _database_ready():
+        st.stop()
+
+    try:
+        authenticated_user = get_user_by_id(int(user_id))
+        if authenticated_user is None:
+            _logout()
+            st.warning("Sesi akun tidak ditemukan. Silakan masuk kembali.")
+            _render_authentication()
+            return
+        profile = get_user_profile(authenticated_user["user_id"])
+    except psycopg.Error:
+        st.error("Tidak dapat memuat akun dari PostgreSQL. Periksa koneksi database.")
+        st.stop()
+
+    if profile is None:
+        user_profile.render(authenticated_user, None, onboarding=True)
+        st.stop()
+
+    targets = get_daily_targets(profile)
+    st.session_state["daily_targets"] = targets
+
+    st.sidebar.title("🥗 NutriCare")
+    st.sidebar.caption(f"@{authenticated_user['username']}")
+    page_name = st.sidebar.radio(
+        "Menu",
+        [
+            "Beranda",
+            "Riwayat asupan",
+            "Profil",
+        ],
     )
+    st.sidebar.divider()
+    if st.sidebar.button("Keluar"):
+        _logout()
+        st.rerun()
+
+    try:
+        if page_name == "Beranda":
+            food_reognition.render(authenticated_user, profile)
+        elif page_name == "Riwayat asupan":
+            nutrition_tracking.render(authenticated_user, profile)
+        else:
+            user_profile.render(authenticated_user, profile)
+    except psycopg.Error:
+        st.error("Operasi database gagal. Periksa layanan PostgreSQL dan coba lagi.")
+
+
+main()

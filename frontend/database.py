@@ -27,6 +27,14 @@ MIGRATION_PATH = (
     / "migrations"
     / "002_user_profiles_and_meal_entries.sql"
 )
+AUTH_MIGRATION_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "backend"
+    / "app"
+    / "database"
+    / "migrations"
+    / "003_username_password_auth.sql"
+)
 
 
 def _database_url() -> str | None:
@@ -53,46 +61,54 @@ def _connect() -> psycopg.Connection[dict[str, Any]]:
 
 def initialize_database() -> None:
     """Apply the idempotent application tables migration."""
-    migration_sql = MIGRATION_PATH.read_text(encoding="utf-8")
     with _connect() as connection:
-        for statement in migration_sql.split(";"):
-            if statement.strip():
-                connection.execute(statement)
+        for migration_path in (MIGRATION_PATH, AUTH_MIGRATION_PATH):
+            migration_sql = migration_path.read_text(encoding="utf-8")
+            for statement in migration_sql.split(";"):
+                if statement.strip():
+                    connection.execute(statement)
 
 
-def upsert_google_user(google_sub: str, email: str, display_name: str) -> dict[str, Any]:
-    with _connect() as connection:
-        row = connection.execute(
-            """
-            INSERT INTO app_users (google_sub, email, display_name)
-            VALUES (%s, %s, %s)
-            ON CONFLICT (google_sub) DO UPDATE
-            SET email = EXCLUDED.email,
-                display_name = EXCLUDED.display_name,
-                updated_at = NOW()
-            RETURNING user_id, email, display_name
-            """,
-            (google_sub, email, display_name),
-        ).fetchone()
+def create_user(username: str, password_hash: str) -> dict[str, Any]:
+    try:
+        with _connect() as connection:
+            row = connection.execute(
+                """
+                INSERT INTO app_users (username, password_hash, display_name)
+                VALUES (%s, %s, %s)
+                RETURNING user_id, username, display_name
+                """,
+                (username, password_hash, username),
+            ).fetchone()
+    except psycopg.errors.UniqueViolation as error:
+        raise ValueError("Username sudah digunakan.") from error
     if row is None:
-        raise RuntimeError("Google account could not be saved to PostgreSQL.")
+        raise RuntimeError("Akun baru tidak berhasil disimpan.")
     return row
 
 
-def upsert_demo_user() -> dict[str, Any]:
-    user = upsert_google_user("local-demo", "demo@localhost", "Demo Lokal")
-    if get_user_profile(user["user_id"]) is None:
-        save_user_profile(
-            user["user_id"],
-            {
-                "age": 28,
-                "gender": "female",
-                "height_m": 1.65,
-                "weight_kg": 60.0,
-                "activity_level": "moderately_active",
-            },
-        )
-    return user
+def get_user_by_username(username: str) -> dict[str, Any] | None:
+    with _connect() as connection:
+        return connection.execute(
+            """
+            SELECT user_id, username, display_name, password_hash
+            FROM app_users
+            WHERE LOWER(username) = %s
+            """,
+            (username,),
+        ).fetchone()
+
+
+def get_user_by_id(user_id: int) -> dict[str, Any] | None:
+    with _connect() as connection:
+        return connection.execute(
+            """
+            SELECT user_id, username, display_name
+            FROM app_users
+            WHERE user_id = %s AND username IS NOT NULL
+            """,
+            (user_id,),
+        ).fetchone()
 
 
 def get_user_profile(user_id: int) -> dict[str, Any] | None:

@@ -31,7 +31,7 @@ def render(
         )
     else:
         st.title("Profil")
-        st.caption(f"Akun Google: {user['email']}")
+        st.caption(f"Username: @{user['username']}")
 
     profile = profile or {}
     gender_labels = list(GENDER_OPTIONS)

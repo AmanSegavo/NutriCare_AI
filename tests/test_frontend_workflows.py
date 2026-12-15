@@ -64,3 +64,67 @@ def test_database_url_prefers_environment_variable(monkeypatch):
     )
 
     assert database._database_url() == "postgresql://environment/food"
+
+
+def test_initialize_database_runs_username_auth_migration_after_user_tables(
+    monkeypatch,
+):
+    executed_statements = []
+
+    class FakeConnection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, statement):
+            executed_statements.append(statement)
+
+    monkeypatch.setattr(database, "_connect", FakeConnection)
+    database.initialize_database()
+
+    user_table_index = next(
+        index
+        for index, statement in enumerate(executed_statements)
+        if statement.startswith("CREATE TABLE IF NOT EXISTS app_users")
+    )
+    auth_migration_index = next(
+        index
+        for index, statement in enumerate(executed_statements)
+        if "ADD COLUMN IF NOT EXISTS username" in statement
+    )
+    assert user_table_index < auth_migration_index
+
+
+def test_create_user_stores_username_and_password_hash(monkeypatch):
+    password_hash = "pbkdf2_sha256$600000$salthex$digesthex"
+    expected_user = {
+        "user_id": 7,
+        "username": "aman",
+        "display_name": "aman",
+    }
+
+    class FakeConnection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, statement, parameters):
+            self.statement = statement
+            self.parameters = parameters
+            return self
+
+        def fetchone(self):
+            return expected_user
+
+    connection = FakeConnection()
+    monkeypatch.setattr(database, "_connect", lambda: connection)
+
+    user = database.create_user("aman", password_hash)
+
+    assert user == expected_user
+    assert "password_hash" in connection.statement
+    assert connection.parameters == ("aman", password_hash, "aman")
