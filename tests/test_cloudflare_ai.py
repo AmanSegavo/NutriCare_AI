@@ -47,6 +47,35 @@ def test_nutrition_answer_includes_question_and_daily_context(monkeypatch):
     assert "diagnosis" in captured["messages"][0]["content"]
 
 
+def test_food_search_query_correction_returns_only_a_new_suggestion(monkeypatch):
+    captured = {}
+
+    def fake_answer(system_instruction, user_content):
+        captured.update(
+            system_instruction=system_instruction,
+            user_content=user_content,
+        )
+        return "  Ayam goreng?  "
+
+    monkeypatch.setattr(cloudflare_ai, "_generate_answer", fake_answer)
+
+    correction = cloudflare_ai.correct_food_search_query("aym goreng")
+
+    assert correction == "Ayam goreng"
+    assert "Jangan menjawab pertanyaan" in captured["system_instruction"]
+    assert "aym goreng" in captured["user_content"]
+
+
+def test_food_search_query_correction_can_decline_a_suggestion(monkeypatch):
+    monkeypatch.setattr(
+        cloudflare_ai,
+        "_generate_answer",
+        lambda *_args: "NO_SUGGESTION",
+    )
+
+    assert cloudflare_ai.correct_food_search_query("buah langka xyz") is None
+
+
 def test_chat_completion_uses_cloudflare_openai_compatible_endpoint(monkeypatch):
     captured = {}
 

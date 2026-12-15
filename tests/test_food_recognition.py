@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from frontend import database
+from frontend.pages import food_reognition
 from frontend.vision import rank_categories
 
 
@@ -48,3 +49,24 @@ def test_search_foods_by_category_uses_parameterized_category(monkeypatch):
     assert result == []
     assert "WHERE food_category = %s" in connection.query
     assert connection.parameters == ("Serealia", 12)
+
+
+def test_photo_input_can_capture_from_camera(monkeypatch):
+    captured_photo = object()
+    monkeypatch.setattr(
+        food_reognition.st,
+        "radio",
+        lambda *_args, **_kwargs: "Ambil foto dengan kamera",
+    )
+    monkeypatch.setattr(
+        food_reognition.st,
+        "camera_input",
+        lambda *_args, **_kwargs: captured_photo,
+    )
+    monkeypatch.setattr(
+        food_reognition.st,
+        "file_uploader",
+        lambda *_args, **_kwargs: pytest.fail("camera source should not upload"),
+    )
+
+    assert food_reognition._select_photo_input() is captured_photo

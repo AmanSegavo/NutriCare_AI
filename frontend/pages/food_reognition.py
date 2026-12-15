@@ -13,7 +13,12 @@ from frontend.database import (
     search_foods,
     search_foods_by_category,
 )
-from frontend.cloudflare_ai import CloudflareAIError, is_cloudflare_configured
+from frontend.cloudflare_ai import (
+    CloudflareAIError,
+    correct_food_search_query,
+    is_cloudflare_configured,
+)
+from frontend.food_images import FoodImageSearchError, search_openverse_food_image
 from frontend.nutrition import get_daily_targets, local_today
 from frontend.pages.nutrition_consultation import answer_question_with_ai
 from frontend.vision import predict_food_categories
@@ -74,6 +79,22 @@ def _render_log_form(user: dict[str, Any], food: dict[str, Any], key: str) -> No
     st.rerun()
 
 
+def _select_photo_input() -> Any:
+    source = st.radio(
+        "Sumber foto",
+        ["Ambil foto dengan kamera", "Unggah dari perangkat"],
+        horizontal=True,
+        key="food_photo_source",
+    )
+    if source == "Ambil foto dengan kamera":
+        return st.camera_input("Ambil foto makanan", key="food_camera_input")
+    return st.file_uploader(
+        "Unggah foto makanan",
+        type=["jpg", "jpeg", "png", "webp"],
+        key="food_image_upload",
+    )
+
+
 def _render_photo_flow(user: dict[str, Any]) -> None:
     st.subheader("Kenali kategori dari foto")
     if is_cloudflare_configured():
@@ -89,11 +110,7 @@ def _render_photo_flow(user: dict[str, Any]) -> None:
             "bisa mendapat kandidat. Prediksi hanya saran—pastikan makanan benar "
             "sebelum mencatat."
         )
-    uploaded_image = st.file_uploader(
-        "Unggah foto makanan",
-        type=["jpg", "jpeg", "png", "webp"],
-        key="food_image_upload",
-    )
+    uploaded_image = _select_photo_input()
     if not uploaded_image:
         return
     if uploaded_image.size > 10 * 1024 * 1024:
@@ -167,15 +184,40 @@ def _render_photo_flow(user: dict[str, Any]) -> None:
 
 def _render_manual_flow(user: dict[str, Any]) -> None:
     results_key = f"manual_food_results_{user['user_id']}"
+    correction_key = f"manual_food_correction_{user['user_id']}"
+    correction_food_key = f"manual_food_correction_food_{user['user_id']}"
     st.subheader("Cari atau masukkan makanan")
     with st.form("food_search_form"):
-        query = st.text_input("Nama makanan", placeholder="Contoh: nasi goreng")
+        query = st.text_input(
+            "Nama makanan",
+            placeholder="Contoh: nasi goreng",
+            max_chars=120,
+        )
         searched = st.form_submit_button("Cari makanan")
     if searched and not query.strip():
         st.warning("Masukkan nama makanan untuk memulai pencarian.")
         st.session_state.pop(results_key, None)
+        st.session_state.pop(correction_key, None)
+        st.session_state.pop(correction_food_key, None)
     elif searched:
-        st.session_state[results_key] = search_foods(query)
+        results = search_foods(query, limit=10)
+        st.session_state.pop(correction_key, None)
+        st.session_state.pop(correction_food_key, None)
+        if not results and is_cloudflare_configured():
+            try:
+                corrected_query = correct_food_search_query(query)
+            except CloudflareAIError as error:
+                st.warning(f"Koreksi ejaan AI tidak tersedia: {error}")
+            else:
+                if corrected_query:
+                    corrected_results = search_foods(corrected_query, limit=10)
+                    if corrected_results:
+                        results = corrected_results
+                        st.session_state[correction_key] = corrected_query
+                        st.session_state[correction_food_key] = corrected_results[0][
+                            "food_code"
+                        ]
+        st.session_state[results_key] = results
 
     results = st.session_state.get(results_key, [])
     if not results:
@@ -183,12 +225,43 @@ def _render_manual_flow(user: dict[str, Any]) -> None:
             st.info("Tidak ada hasil. Coba kata kunci lain.")
         return
 
+    correction = st.session_state.get(correction_key)
+    if correction:
+        st.info(f'Maksud Anda **"{correction}"**? Berikut hasil yang cocok.')
+
     selected_food = st.selectbox(
         "Pilih makanan",
         results,
         format_func=_food_label,
         key="manual_food_result",
     )
+    image_query = (
+        correction
+        if correction
+        and selected_food["food_code"]
+        == st.session_state.get(correction_food_key)
+        else selected_food["food_name"]
+    )
+    try:
+        image = search_openverse_food_image(image_query)
+    except FoodImageSearchError as error:
+        st.warning(f"Gambar makanan tidak tersedia saat ini: {error}")
+    else:
+        if image:
+            st.image(
+                image["image_url"],
+                caption=selected_food["food_name"],
+                use_container_width=True,
+            )
+            st.caption(image["attribution"])
+            st.markdown(
+                f"[Lihat sumber]({image['source_url']}) · "
+                f"[Lisensi {image['license']}]({image['license_url']})"
+            )
+        else:
+            st.caption(
+                "Belum ditemukan gambar berlisensi untuk makanan ini."
+            )
     _render_log_form(user, selected_food, "manual")
 
 
