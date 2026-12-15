@@ -1,10 +1,10 @@
 pandas
 psycopg[binary]
-great-expectations==0.18.19
+great-expectations==0.18.19; python_version < "3.13"
 fastapi
 uvicorn
 numpy
 streamlit[auth]>=1.42
 openpyxl>=3.1,<4
 gdown>=5,<6
-tensorflow-cpu>=2.16,<2.21
+tensorflow-cpu>=2.22,<2.23
