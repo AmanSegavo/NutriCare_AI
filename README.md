@@ -1,7 +1,7 @@
 # NutriCare AI
 
 <p align="center">
-  <img src="assets/logo.png" alt="NutriCare Logo" width="180">
+  <img src="assets/NutriCare-AI_logo.png" alt="NutriCare Logo" width="180">
 </p>
 
 ![Status](https://img.shields.io/badge/Status-Work%20In%20Progress-orange?style=for-the-badge)
@@ -187,12 +187,9 @@ api_token = "YOUR_CLOUDFLARE_API_TOKEN"
 account_id = "YOUR_CLOUDFLARE_ACCOUNT_ID"
 ```
 
-To enable the optional CNN, add `[vision].model_drive_file_id` and `[vision].metadata_drive_file_id` with accessible Google Drive file IDs. The metadata JSON must contain a `classes` list that matches the trained `.keras` model.
-
 ## Privacy and limitations
 
 - Nutrition calculations are estimates based on the user profile and logged meals, not medical advice.
-- The latest reported CNN evaluation is Top-1 `0.410` and Top-3 `0.695`; users must confirm image suggestions.
 - Photos are not stored by the app. If Cloudflare AI is configured, submitted food photos are sent to Cloudflare for analysis; otherwise, the optional local CNN may be used.
 - Chat questions and daily intake summaries are sent to Cloudflare Workers AI when configured. The model used is `@cf/meta/llama-4-scout-17b-16e-instruct`; Cloudflare pricing and data policies may apply.
 - For food-related questions, the extracted food name is sent to Openverse for licensed image search. Displayed images include source attribution and license information.
@@ -218,8 +215,6 @@ python -m pip install -r requirements-image-audit.txt
 python scripts/identify_commons_food_images.py --limit 5
 python scripts/identify_commons_food_images.py
 ```
-
-Inference runs on CPU and downloads public model weights on first use. SigLIP scores are ranking signals, not calibrated probabilities or final approvals. Audit results are saved to `commons_image_audit.csv`. The TPU transfer-learning notebook is available at [notebooks/colab_food_image_tpu_cnn.ipynb](./notebooks/colab_food_image_tpu_cnn.ipynb).
 
 ## Tests
 
