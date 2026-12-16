@@ -108,9 +108,33 @@ def test_main_dish_search_never_shrinks_to_a_single_word(monkeypatch):
     assert "rendang" not in seen[1:-1]  # only the full phrase and final retry
 
 
+def _category_foods():
+    return [
+        {
+            "food_code": f"S{i:03d}",
+            "food_name": name,
+            "food_category": "Serealia",
+            "energy_kcal": 100.0,
+        }
+        for i, name in enumerate(
+            [f"Biskuit {n:03d}" for n in range(250)] + ["Nasi goreng", "Nasi uduk"]
+        )
+    ]
+
+
+def _fake_by_category(foods):
+    def fake(category, limit=50, query=None):
+        keyword = (query or "").strip().casefold()
+        matches = [f for f in foods if keyword in f["food_name"].casefold()]
+        return matches[:limit]
+
+    return fake
+
+
 def _category_flow_app():
     from frontend.pages import food_reognition as page
 
+    original = page.search_foods_by_category
     foods = [
         {
             "food_code": f"S{i:03d}",
@@ -125,20 +149,19 @@ def _category_flow_app():
 
     def fake_by_category(category, limit=50, query=None):
         keyword = (query or "").strip().casefold()
-        matches = [f for f in foods if keyword in f["food_name"].casefold()]
-        return matches[:limit]
+        return [f for f in foods if keyword in f["food_name"].casefold()][:limit]
 
     page.search_foods_by_category = fake_by_category
-    page._render_log_form = lambda user, food, key: __import__("streamlit").success(
-        f"form:{food['food_name']}"
-    )
-    page._render_local_category_predictions(
-        {"user_id": 1},
-        [
-            {"label": "Serealia", "score": None},
-            {"label": "Telur", "score": None},
-        ],
-    )
+    try:
+        page._render_local_category_predictions(
+            {"user_id": 1},
+            [
+                {"label": "Serealia", "score": None},
+                {"label": "Telur", "score": None},
+            ],
+        )
+    finally:
+        page.search_foods_by_category = original
 
 
 def test_category_flow_finds_late_alphabet_food_and_does_not_preselect():
@@ -149,7 +172,6 @@ def test_category_flow_finds_late_alphabet_food_and_does_not_preselect():
     assert [o for o in app.radio[0].options] == ["Serealia", "Telur"]
     assert app.selectbox[0].value is None
     assert any("200 makanan pertama" in c.value for c in app.caption)
-    assert not app.success  # nothing can be logged before choosing a food
 
     app.text_input[0].set_value("nasi goreng").run()
     assert not app.exception
@@ -157,5 +179,53 @@ def test_category_flow_finds_late_alphabet_food_and_does_not_preselect():
     assert any(o.startswith("Nasi goreng") for o in options)
     assert not any(o.startswith("Biskuit") for o in options)
 
-    app.selectbox[0].select_index(0).run()
-    assert app.success[0].value == "form:Nasi goreng"
+
+def _stub_category_widgets(monkeypatch, *, picked):
+    """Stub Streamlit widgets so selection logic runs without AppTest."""
+    logged = []
+    selectbox_calls = []
+
+    def selectbox(label, options, **kwargs):
+        selectbox_calls.append(kwargs)
+        return options[0] if picked else None
+
+    st = food_reognition.st
+    monkeypatch.setattr(st, "radio", lambda *_a, **_k: "Serealia")
+    monkeypatch.setattr(st, "text_input", lambda *_a, **_k: "nasi goreng")
+    monkeypatch.setattr(st, "selectbox", selectbox)
+    monkeypatch.setattr(st, "caption", lambda *_a, **_k: None)
+    monkeypatch.setattr(st, "warning", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        food_reognition,
+        "search_foods_by_category",
+        _fake_by_category(_category_foods()),
+    )
+    monkeypatch.setattr(
+        food_reognition,
+        "_render_log_form",
+        lambda user, food, key: logged.append((food["food_name"], key)),
+    )
+    return logged, selectbox_calls
+
+
+def test_category_flow_opens_log_form_for_the_chosen_food(monkeypatch):
+    logged, selectbox_calls = _stub_category_widgets(monkeypatch, picked=True)
+
+    food_reognition._render_local_category_predictions(
+        {"user_id": 1},
+        [{"label": "Serealia", "score": None}],
+    )
+
+    assert logged == [("Nasi goreng", "photo_local_category")]
+    assert selectbox_calls[0]["index"] is None
+
+
+def test_category_flow_does_not_log_until_a_food_is_chosen(monkeypatch):
+    logged, _ = _stub_category_widgets(monkeypatch, picked=False)
+
+    food_reognition._render_local_category_predictions(
+        {"user_id": 1},
+        [{"label": "Serealia", "score": None}],
+    )
+
+    assert logged == []
