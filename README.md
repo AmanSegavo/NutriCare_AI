@@ -1,7 +1,7 @@
 # NutriCare AI
 
 <p align="center">
-  <img src="assets/logo.png" alt="NutriCare Logo" width="180">
+  <img src="assets/NutriCare-AI_logo.png" alt="NutriCare Logo" width="180">
 </p>
 
 ![Status](https://img.shields.io/badge/Status-Work%20In%20Progress-orange?style=for-the-badge)
