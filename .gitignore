@@ -41,3 +41,14 @@ Thumbs.db
 # Cache
 .cache/
 EOF
+
+# Generated data
+data/processed/
+
+# Airflow logs
+infra/airflow/logs/
+
+# Local patch scripts
+patch_cloudflare_ai.py
+patch_food_recognition.py
+fix_cloudflare_legacy_compat.py
