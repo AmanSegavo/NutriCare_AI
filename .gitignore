@@ -1,9 +1,43 @@
-.env
+cat >> .gitignore <<'EOF'
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual Environment
 .venv/
-.ipynb_checkpoints/
-data/processed/
-infra/airflow/logs/
-.vscode/
+venv/
+env/
+ENV/
+
+# Environment variables dan credentials
+.env
+.env.*
+!.env.example
 .streamlit/secrets.toml
+
+# Editor
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Temporary files
+*.tmp
+*.bak
+*.swp
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Cache
+.cache/
+EOF

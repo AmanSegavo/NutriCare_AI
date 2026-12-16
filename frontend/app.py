@@ -146,7 +146,7 @@ def _render_signup_form() -> None:
 def _render_authentication() -> None:
     st.image(str(LOGO_PATH), width=130)
 
-    st.title("NutriCare")
+    st.title("🥗 NutriCare")
     st.subheader("Pantau pola makan dan nutrisi harianmu")
     mode = st.radio(
         "Akun",
