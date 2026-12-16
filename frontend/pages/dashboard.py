@@ -7,6 +7,7 @@ import streamlit as st
 from frontend.components.charts import render_intake_chart
 from frontend.components.nutritions_summary import render_nutrition_summary
 from frontend.database import get_daily_totals, get_meal_entries
+from frontend.meal_labels import meal_label
 from frontend.nutrition import get_daily_targets, local_today
 
 
@@ -32,7 +33,7 @@ def render(user: dict[str, Any], profile: dict[str, Any]) -> None:
     st.dataframe(
         [
             {
-                "Waktu makan": entry["meal_type"].replace("_", " ").title(),
+                "Waktu makan": meal_label(entry["meal_type"]),
                 "Makanan": entry["food_name"],
                 "Porsi (g)": float(entry["portion_grams"]),
                 "Energi (kcal)": float(entry["energy_kcal"]),

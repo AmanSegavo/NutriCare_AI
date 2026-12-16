@@ -7,6 +7,7 @@ import streamlit as st
 from frontend.components.nutritions_summary import render_nutrition_summary
 from frontend.database import (
     add_meal_entry,
+    delete_meal_entry,
     get_food_categories,
     get_daily_totals,
     get_meal_entries,
@@ -20,6 +21,7 @@ from frontend.cloudflare_ai import (
     is_cloudflare_configured,
 )
 from frontend.food_images import FoodImageSearchError, search_openverse_food_image
+from frontend.meal_labels import MEAL_LABELS, meal_label
 from frontend.nutrition import get_daily_targets, local_today
 from frontend.pages.nutrition_consultation import (
     answer_question_with_ai,
@@ -29,12 +31,8 @@ from frontend.pages.nutrition_consultation import (
 from frontend.vision import predict_food_categories
 
 
-MEAL_TYPES = {
-    "Sarapan": "breakfast",
-    "Makan siang": "lunch",
-    "Makan malam": "dinner",
-    "Camilan": "snack",
-}
+MEAL_TYPES = {label: meal_type for meal_type, label in MEAL_LABELS.items()}
+CATEGORY_RESULT_LIMIT = 200
 
 
 def _food_label(food: dict[str, Any]) -> str:
@@ -45,6 +43,34 @@ def _food_label(food: dict[str, Any]) -> str:
         else f"{float(energy):.0f} kcal/100 g"
     )
     return f"{food['food_name']} · {energy_label}"
+
+
+def _find_main_dish_matches(main_food: str) -> tuple[str, list[dict[str, Any]]]:
+    """Search TKPI for the full dish name, then for shorter leading phrases.
+
+    "nasi goreng telur" is not in TKPI, but "nasi goreng" is. Shortening stops
+    at two words so a single generic word never replaces the dish.
+    """
+    words = main_food.split()
+    for size in range(len(words), 1, -1):
+        phrase = " ".join(words[:size])
+        foods = search_foods(phrase, limit=10)
+        if foods:
+            foods.sort(
+                key=lambda food: (
+                    str(food.get("food_name", "")).casefold() != phrase.casefold(),
+                    str(food.get("food_name", "")).casefold(),
+                )
+            )
+            return phrase, foods
+    foods = search_foods(main_food, limit=10)
+    foods.sort(
+        key=lambda food: (
+            str(food.get("food_name", "")).casefold() != main_food.casefold(),
+            str(food.get("food_name", "")).casefold(),
+        )
+    )
+    return main_food, foods
 
 
 def _render_log_form(user: dict[str, Any], food: dict[str, Any], key: str) -> None:
@@ -130,14 +156,8 @@ def _render_identified_food(
     if category_candidates:
         st.caption("Kategori pendukung: " + ", ".join(category_candidates))
 
-    # Cari berdasarkan nama hidangan utuh, bukan salah satu bahan atau kategorinya.
-    foods = search_foods(main_food, limit=10)
-    foods.sort(
-        key=lambda food: (
-            str(food.get("food_name", "")).casefold() != main_food.casefold(),
-            str(food.get("food_name", "")).casefold(),
-        )
-    )
+    # Cari berdasarkan nama hidangan, bukan salah satu bahan atau kategorinya.
+    matched_name, foods = _find_main_dish_matches(main_food)
 
     if not foods:
         st.warning(
@@ -147,6 +167,11 @@ def _render_identified_food(
         st.info("Coba cari nama hidangan secara manual di tab Cari / input manual.")
         return
 
+    if matched_name.casefold() != main_food.casefold():
+        st.caption(
+            f'"{main_food}" tidak ada persis di database. '
+            f'Menampilkan hasil untuk "{matched_name}".'
+        )
     selected_food = st.selectbox(
         "Konfirmasi makanan dari database",
         foods,
@@ -179,44 +204,61 @@ def _render_local_category_predictions(
         "hidangan secara langsung. Pastikan pilihan makanan sebelum mencatat."
     )
 
-    if any(item["score"] is None for item in predictions):
-        st.write("Kategori yang disarankan:")
-        st.dataframe(
-            [{"Kategori": item["label"]} for item in predictions],
-            hide_index=True,
-            use_container_width=True,
-        )
-    else:
-        st.write("Kandidat kategori (skor model, bukan probabilitas terkalibrasi):")
-        rows = []
-        for item in predictions:
-            row = {"Kategori": item["label"]}
-            score = item["score"]
-            if score is not None:
-                row["Skor"] = f"{float(score):.1%}"
-            rows.append(row)
-        st.dataframe(rows, hide_index=True, use_container_width=True)
+    scores = {str(item["label"]): item["score"] for item in predictions}
+    categories = list(scores)
 
-    categories = [str(item["label"]) for item in predictions]
-    selected_category = st.selectbox(
-        "Pilih kategori untuk mencari makanan",
+    def _category_label(category: str) -> str:
+        score = scores[category]
+        return category if score is None else f"{category} ({float(score):.0%})"
+
+    selected_category = st.radio(
+        "Kategori yang paling sesuai dengan foto",
         categories,
+        format_func=_category_label,
+        horizontal=True,
         key="food_local_category_choice",
     )
-    foods = search_foods_by_category(selected_category)
+    keyword = st.text_input(
+        f"Cari makanan di kategori {selected_category}",
+        placeholder="Contoh: nasi goreng",
+        max_chars=120,
+        key="food_local_category_query",
+    )
+    foods = search_foods_by_category(
+        selected_category,
+        limit=CATEGORY_RESULT_LIMIT + 1,
+        query=keyword,
+    )
+    truncated = len(foods) > CATEGORY_RESULT_LIMIT
+    foods = foods[:CATEGORY_RESULT_LIMIT]
     if not foods:
-        st.warning(
-            "Belum ada makanan di database untuk kategori ini. "
-            "Cari nama makanan secara manual."
-        )
+        if keyword.strip():
+            st.warning(
+                f'"{keyword.strip()}" tidak ditemukan di kategori {selected_category}. '
+                "Coba kata kunci lain atau cari di tab Cari / input manual."
+            )
+        else:
+            st.warning(
+                "Belum ada makanan di database untuk kategori ini. "
+                "Cari nama makanan di tab Cari / input manual."
+            )
         return
+    if truncated:
+        st.caption(
+            f"Menampilkan {CATEGORY_RESULT_LIMIT} makanan pertama. "
+            "Ketik nama makanan di kolom cari untuk mempersempit."
+        )
 
     selected_food = st.selectbox(
-        "Pilih makanan yang benar dari database",
+        "Pilih makanan yang benar",
         foods,
         format_func=_food_label,
+        index=None,
+        placeholder="Pilih makanan dari hasil",
         key="food_local_category_result",
     )
+    if selected_food is None:
+        return
     _render_log_form(user, selected_food, "photo_local_category")
 
 
@@ -402,6 +444,41 @@ def _render_assistant(
         st.rerun()
 
 
+def _render_today_entries(
+    user: dict[str, Any],
+    entries: list[dict[str, Any]],
+) -> None:
+    """List today's meals grouped by meal time, with a delete button per entry."""
+    if not entries:
+        st.caption(
+            "Belum ada makanan yang dicatat hari ini. "
+            "Mulai dari foto atau pencarian di bawah."
+        )
+        return
+
+    by_meal: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        by_meal.setdefault(entry["meal_type"], []).append(entry)
+    ordered = [*MEAL_LABELS, *(key for key in by_meal if key not in MEAL_LABELS)]
+
+    for meal_type in ordered:
+        group = by_meal.get(meal_type)
+        if not group:
+            continue
+        subtotal = sum(float(entry["energy_kcal"]) for entry in group)
+        st.markdown(f"**{meal_label(meal_type)}** · {subtotal:,.0f} kcal")
+        for entry in group:
+            item, action = st.columns([6, 1], vertical_alignment="center")
+            item.write(
+                f"{entry['food_name']} · {float(entry['portion_grams']):g} g · "
+                f"{float(entry['energy_kcal']):,.0f} kcal"
+            )
+            if action.button("Hapus", key=f"home-delete-meal-{entry['entry_id']}"):
+                if delete_meal_entry(user["user_id"], entry["entry_id"]):
+                    st.rerun()
+                st.error("Catatan tidak ditemukan atau sudah dihapus.")
+
+
 def render(user: dict[str, Any], profile: dict[str, Any]) -> None:
     today = local_today()
     totals = get_daily_totals(user["user_id"], today)
@@ -413,17 +490,7 @@ def render(user: dict[str, Any], profile: dict[str, Any]) -> None:
 
     with st.container(border=True):
         st.subheader("Konsumsi hari ini")
-        entries = get_meal_entries(user["user_id"], today)
-        if entries:
-            for entry in entries:
-                st.write(
-                    f"**{entry['food_name']}** · "
-                    f"{entry['meal_type'].replace('_', ' ').title()} · "
-                    f"{float(entry['portion_grams']):g} g · "
-                    f"{float(entry['energy_kcal']):,.0f} kcal"
-                )
-        else:
-            st.caption("Belum ada makanan yang dicatat hari ini.")
+        _render_today_entries(user, get_meal_entries(user["user_id"], today))
 
     photo_tab, search_tab, assistant_tab = st.tabs(
         ["📷 Foto makanan", "🔎 Cari / input manual", "💬 Tanya asisten"]

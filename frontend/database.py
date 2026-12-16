@@ -163,25 +163,49 @@ def search_foods(query: str, limit: int = 50) -> list[dict[str, Any]]:
         ).fetchall()
 
 
+def _like_pattern(value: str) -> str:
+    """Escape LIKE wildcards so user text is matched literally."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def search_foods_by_category(
     category: str,
     limit: int = 50,
+    query: str | None = None,
 ) -> list[dict[str, Any]]:
+    """List foods in one category, optionally narrowed by a name keyword.
+
+    With a keyword, exact name matches come first, then names that start with
+    it, then the rest alphabetically. Filtering happens in SQL, so a food that
+    sorts late in a large category (e.g. "Nasi goreng" in Serealia) is found.
+    """
     if limit < 1:
         raise ValueError("limit must be greater than zero.")
     columns = ", ".join(
         ["food_code", "food_name", "food_category", "basis_amount_g", *NUTRIENT_COLUMNS]
     )
+    conditions = ["food_category = %s"]
+    params: list[Any] = [category]
+    order_by = "food_name"
+    keyword = (query or "").strip()
+    if keyword:
+        pattern = _like_pattern(keyword)
+        conditions.append("food_name ILIKE %s")
+        params.append(f"%{pattern}%")
+        order_by = "(food_name ILIKE %s) DESC, (food_name ILIKE %s) DESC, food_name"
+        params.extend([pattern, f"{pattern}%"])
+    params.append(limit)
+    where_clause = " AND ".join(conditions)
     with _connect() as connection:
         return connection.execute(
             f"""
             SELECT {columns}
             FROM foods
-            WHERE food_category = %s
-            ORDER BY food_name
+            WHERE {where_clause}
+            ORDER BY {order_by}
             LIMIT %s
             """,
-            (category, limit),
+            tuple(params),
         ).fetchall()
 
 

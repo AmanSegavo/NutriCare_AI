@@ -10,6 +10,7 @@ from frontend.database import (
     get_daily_totals,
     get_meal_entries,
 )
+from frontend.meal_labels import meal_label
 from frontend.nutrition import get_daily_targets, local_today
 
 
@@ -33,7 +34,7 @@ def render(user: dict[str, Any], profile: dict[str, Any]) -> None:
     st.subheader("Daftar makanan")
     for entry in entries:
         label = (
-            f"{entry['meal_type'].replace('_', ' ').title()} · "
+            f"{meal_label(entry['meal_type'])} · "
             f"{entry['food_name']} · {float(entry['portion_grams']):g} g · "
             f"{float(entry['energy_kcal']):,.0f} kcal"
         )
