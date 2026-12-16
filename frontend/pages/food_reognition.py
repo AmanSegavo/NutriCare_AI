@@ -16,6 +16,7 @@ from frontend.database import (
 from frontend.cloudflare_ai import (
     CloudflareAIError,
     correct_food_search_query,
+    identify_food_image,
     is_cloudflare_configured,
 )
 from frontend.food_images import FoodImageSearchError, search_openverse_food_image
@@ -99,55 +100,87 @@ def _select_photo_input() -> Any:
     )
 
 
-def _render_photo_flow(user: dict[str, Any]) -> None:
-    st.subheader("Kenali kategori dari foto")
-    if is_cloudflare_configured():
-        st.caption(
-            "Foto dikirim ke Cloudflare Workers AI untuk dianalisis; aplikasi tidak "
-            "menyimpannya. "
-            "Prediksi hanya saran—pastikan makanan benar sebelum mencatat."
-        )
-    else:
-        st.caption(
-            "Foto diproses oleh model pada server aplikasi dan tidak disimpan. "
-            "CNN tidak memiliki kategori 'bukan makanan'; gambar nonmakanan tetap "
-            "bisa mendapat kandidat. Prediksi hanya saran—pastikan makanan benar "
-            "sebelum mencatat."
-        )
-    uploaded_image = _select_photo_input()
-    if not uploaded_image:
-        return
-    if uploaded_image.size > 10 * 1024 * 1024:
-        st.error("Ukuran foto maksimal 10 MB.")
+def _render_identified_food(
+    user: dict[str, Any], identification: dict[str, Any]
+) -> None:
+    """Show the identified main dish and search TKPI by its name."""
+    if not identification.get("is_food"):
+        st.info("Gambar ini tidak teridentifikasi sebagai makanan. Coba foto lain.")
         return
 
-    image_bytes = uploaded_image.getvalue()
-    try:
-        predictions = predict_food_categories(
-            image_bytes,
-            uploaded_image.type,
-            get_food_categories(),
+    main_food = identification.get("main_food")
+    if not main_food:
+        st.warning(
+            "Makanan terlihat, tetapi nama hidangan belum dapat dipastikan. "
+            "Silakan cari nama makanan melalui tab Cari / input manual."
         )
-    except (FileNotFoundError, ImportError, OSError, RuntimeError, ValueError) as error:
-        st.error(f"Model gambar tidak dapat digunakan: {error}")
         return
-    st.image(image_bytes, caption="Foto yang dipilih", use_container_width=True)
 
+    st.markdown(f"**Hidangan utama teridentifikasi:** {main_food}")
+
+    components = identification.get("components", [])
+    if components:
+        st.caption("Komponen yang terlihat: " + ", ".join(components))
+
+    other_foods = identification.get("other_foods", [])
+    if other_foods:
+        st.caption("Hidangan lain yang terlihat: " + ", ".join(other_foods))
+
+    category_candidates = identification.get("category_candidates", [])
+    if category_candidates:
+        st.caption("Kategori pendukung: " + ", ".join(category_candidates))
+
+    # Cari berdasarkan nama hidangan utuh, bukan salah satu bahan atau kategorinya.
+    foods = search_foods(main_food, limit=10)
+    foods.sort(
+        key=lambda food: (
+            str(food.get("food_name", "")).casefold() != main_food.casefold(),
+            str(food.get("food_name", "")).casefold(),
+        )
+    )
+
+    if not foods:
+        st.warning(
+            f'"{main_food}" belum ditemukan di database TKPI. '
+            "AI tidak akan mengganti hidangan utama dengan salah satu komponennya."
+        )
+        st.info("Coba cari nama hidangan secara manual di tab Cari / input manual.")
+        return
+
+    selected_food = st.selectbox(
+        "Konfirmasi makanan dari database",
+        foods,
+        format_func=_food_label,
+        key="food_photo_main_dish_result",
+    )
+    _render_log_form(user, selected_food, "photo_main_dish")
+
+
+def _render_local_category_predictions(
+    user: dict[str, Any],
+    predictions: list[dict[str, Any]] | None,
+) -> None:
+    """Fallback for the local CNN, which currently predicts categories only."""
     if predictions is None:
         st.info(
-            "Model belum dikonfigurasi. Tetap bisa mencari makanan secara manual "
-            "di tab Cari / input manual."
+            "Model gambar belum dikonfigurasi. Kamu tetap bisa mencari makanan "
+            "secara manual di tab Cari / input manual."
         )
         return
     if not predictions:
         st.info(
-            "Tidak ada kategori makanan yang dapat dikenali dari gambar ini. "
+            "Model lokal belum menemukan kandidat kategori. "
             "Coba foto lain atau cari makanan secara manual."
         )
         return
 
+    st.caption(
+        "Model lokal saat ini hanya menyarankan kategori, belum mengenali nama "
+        "hidangan secara langsung. Pastikan pilihan makanan sebelum mencatat."
+    )
+
     if any(item["score"] is None for item in predictions):
-        st.write("Kategori yang disarankan AI (urut dari yang paling sesuai):")
+        st.write("Kategori yang disarankan:")
         st.dataframe(
             [{"Kategori": item["label"]} for item in predictions],
             hide_index=True,
@@ -163,16 +196,17 @@ def _render_photo_flow(user: dict[str, Any]) -> None:
                 row["Skor"] = f"{float(score):.1%}"
             rows.append(row)
         st.dataframe(rows, hide_index=True, use_container_width=True)
+
     categories = [str(item["label"]) for item in predictions]
     selected_category = st.selectbox(
-        "Pilih kategori yang paling sesuai",
+        "Pilih kategori untuk mencari makanan",
         categories,
-        key="food_category_choice",
+        key="food_local_category_choice",
     )
     foods = search_foods_by_category(selected_category)
     if not foods:
         st.warning(
-            "Tidak ada makanan di database untuk kategori ini. "
+            "Belum ada makanan di database untuk kategori ini. "
             "Cari nama makanan secara manual."
         )
         return
@@ -181,10 +215,60 @@ def _render_photo_flow(user: dict[str, Any]) -> None:
         "Pilih makanan yang benar dari database",
         foods,
         format_func=_food_label,
-        key="food_category_result",
+        key="food_local_category_result",
     )
-    _render_log_form(user, selected_food, "photo")
+    _render_log_form(user, selected_food, "photo_local_category")
 
+
+def _render_photo_flow(user: dict[str, Any]) -> None:
+    st.subheader("Kenali makanan dari foto")
+    if is_cloudflare_configured():
+        st.caption(
+            "Foto dikirim ke Cloudflare Workers AI untuk mengenali hidangan utama "
+            "dan komponennya. Foto tidak disimpan oleh aplikasi. Periksa hasil "
+            "identifikasi sebelum mencatat makanan."
+        )
+    else:
+        st.caption(
+            "Foto diproses oleh model lokal jika tersedia. Model lokal saat ini "
+            "hanya memberikan saran kategori. Foto tidak disimpan oleh aplikasi."
+        )
+
+    uploaded_image = _select_photo_input()
+    if not uploaded_image:
+        return
+    if uploaded_image.size > 10 * 1024 * 1024:
+        st.error("Ukuran foto maksimal 10 MB.")
+        return
+
+    image_bytes = uploaded_image.getvalue()
+    st.image(image_bytes, caption="Foto yang dipilih", use_container_width=True)
+
+    try:
+        categories = get_food_categories()
+        if is_cloudflare_configured():
+            identification = identify_food_image(
+                image_bytes,
+                uploaded_image.type,
+                categories,
+            )
+            _render_identified_food(user, identification)
+        else:
+            predictions = predict_food_categories(
+                image_bytes,
+                uploaded_image.type,
+                categories,
+            )
+            _render_local_category_predictions(user, predictions)
+    except (
+        CloudflareAIError,
+        FileNotFoundError,
+        ImportError,
+        OSError,
+        RuntimeError,
+        ValueError,
+    ) as error:
+        st.error(f"Pengenalan gambar tidak dapat digunakan: {error}")
 
 def _render_manual_flow(user: dict[str, Any]) -> None:
     results_key = f"manual_food_results_{user['user_id']}"

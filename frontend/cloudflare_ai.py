@@ -220,11 +220,16 @@ def extract_food_image_query(question: str) -> str | None:
     return food_name
 
 
-def suggest_food_categories(
+def identify_food_image(
     image_bytes: bytes,
     mime_type: str,
     categories: list[str],
-) -> list[dict[str, str | None]]:
+) -> dict[str, Any]:
+    """Identify the complete main dish separately from its ingredients.
+
+    The returned main_food is the dish identity. Components such as egg or
+    vegetables are kept separately and must not replace the main dish.
+    """
     credentials = _get_credentials()
     if credentials is None:
         raise CloudflareAIError(
@@ -238,13 +243,26 @@ def suggest_food_categories(
         raise ValueError("Gambar kosong atau melebihi batas 10 MB.")
 
     prompt = (
-        "Identifikasi kategori makanan yang tampak pada gambar. Pilih maksimal "
-        "3 kategori dari daftar berikut dan tulis label persis seperti di daftar. "
-        "Urutkan dari yang paling sesuai. Jika bukan makanan atau tidak dapat "
-        "ditentukan, kembalikan daftar kosong. Balas hanya JSON dengan format "
-        '{"categories":["label"]}.\n\nKategori yang diizinkan:\n'
+        "Identifikasi HIDANGAN UTAMA pada foto, bukan bahan yang paling menonjol. "
+        "main_food harus berupa nama hidangan utuh seperti Nasi goreng, Mie ayam, "
+        "atau Soto ayam. Jangan menyebut Telur sebagai main_food hanya karena "
+        "telur terlihat di atas nasi goreng. Masukkan bahan atau topping yang "
+        "terlihat ke components. Masukkan hidangan lain yang terpisah ke "
+        "other_foods.\n"
+        "category_candidates harus dipilih berdasarkan main_food, bukan "
+        "komponennya. Contoh: nasi goreng dengan telur tetap masuk kategori "
+        "Serealia, bukan Telur. Gunakan maksimal 3 label persis dari daftar.\n"
+        "Jika bukan makanan, isi is_food=false dan gunakan daftar kosong. Jika "
+        "makanan terlihat tetapi nama hidangan tidak jelas, isi main_food=null "
+        "dan category_candidates=[]. Jangan mengarang isi foto.\n"
+        "Balas hanya JSON valid dengan format: "
+        '{"is_food":true,"main_food":"Nasi goreng",'
+        '"components":["nasi","telur","sayuran"],"other_foods":[], '
+        '"category_candidates":["Serealia"]}.\n'
+        "Kategori yang diizinkan: "
         + json.dumps(categories, ensure_ascii=False)
     )
+
     image_data = base64.b64encode(image_bytes).decode("ascii")
     response = _create_chat_completion(
         credentials[0],
@@ -253,8 +271,9 @@ def suggest_food_categories(
             {
                 "role": "system",
                 "content": (
-                    "Kamu mengklasifikasikan gambar makanan. Ikuti format JSON "
-                    "dan gunakan hanya label kategori yang diberikan."
+                    "Kamu adalah vision assistant untuk mengenali hidangan. "
+                    "Bedakan hidangan utuh dari bahan dan topping. Ikuti format "
+                    "JSON dan jangan menebak isi gambar."
                 ),
             },
             {
@@ -271,25 +290,127 @@ def suggest_food_categories(
             },
         ],
     )
+
+    # Some model responses wrap JSON in Markdown code fences.
+    cleaned_response = response.strip()
+    if cleaned_response.startswith("```"):
+        response_lines = cleaned_response.splitlines()
+        if response_lines and response_lines[0].startswith("```"):
+            response_lines = response_lines[1:]
+        if response_lines and response_lines[-1].strip() == "```":
+            response_lines = response_lines[:-1]
+        cleaned_response = "\n".join(response_lines).strip()
+
     try:
-        parsed: Any = json.loads(response)
+        result: Any = json.loads(cleaned_response)
     except json.JSONDecodeError as error:
         raise CloudflareAIError(
-            "Jawaban klasifikasi Cloudflare AI bukan JSON yang valid."
+            "Jawaban identifikasi gambar dari Cloudflare AI bukan JSON yang valid."
         ) from error
 
-    labels = parsed.get("categories") if isinstance(parsed, dict) else None
-    if not isinstance(labels, list):
-        raise CloudflareAIError(
-            "Jawaban klasifikasi Cloudflare AI tidak berisi daftar kategori."
-        )
+    if not isinstance(result, dict):
+        raise CloudflareAIError("Format hasil identifikasi gambar tidak valid.")
+
+    # Keep accepting the old response shape while the frontend is migrated.
+    legacy_category_response = (
+        "is_food" not in result and isinstance(result.get("categories"), list)
+    )
+    if legacy_category_response:
+        result = {
+            "is_food": bool(result["categories"]),
+            "main_food": None,
+            "components": [],
+            "other_foods": [],
+            "category_candidates": result["categories"],
+        }
+
+    if not isinstance(result.get("is_food"), bool):
+        raise CloudflareAIError("Format hasil identifikasi gambar tidak valid.")
+
+    def clean_name(value: Any, field_name: str) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise CloudflareAIError(f"Field {field_name} harus berupa teks.")
+        value = value.strip().strip("\"'")
+        if not value:
+            return None
+        if len(value) > 120 or "\n" in value or "\r" in value:
+            raise CloudflareAIError(f"Nama pada field {field_name} tidak valid.")
+        return value
+
+    def clean_name_list(value: Any, field_name: str, maximum: int) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise CloudflareAIError(f"Field {field_name} harus berupa daftar.")
+        output: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            name = clean_name(item, field_name)
+            if name and name.casefold() not in seen:
+                output.append(name)
+                seen.add(name.casefold())
+            if len(output) >= maximum:
+                break
+        return output
+
+    main_food = clean_name(result.get("main_food"), "main_food")
+    components = clean_name_list(result.get("components", []), "components", 20)
+    other_foods = clean_name_list(result.get("other_foods", []), "other_foods", 10)
+
+    raw_candidates = result.get("category_candidates", [])
+    if raw_candidates is None:
+        raw_candidates = []
+    if not isinstance(raw_candidates, list):
+        raise CloudflareAIError("Field category_candidates harus berupa daftar.")
 
     allowed_categories = set(categories)
-    suggestions: list[dict[str, str | None]] = []
-    for label in labels:
-        if isinstance(label, str) and label in allowed_categories:
-            if all(item["label"] != label for item in suggestions):
-                suggestions.append({"label": label, "score": None})
-        if len(suggestions) == 3:
+    ingredient_names = {name.casefold() for name in components}
+    main_food_text = (main_food or "").casefold()
+    category_candidates: list[str] = []
+    for candidate in raw_candidates:
+        if isinstance(candidate, str):
+            candidate = candidate.strip()
+            candidate_key = candidate.casefold()
+            is_ingredient_only = (
+                candidate_key in ingredient_names
+                and candidate_key not in main_food_text
+            )
+            if (
+                candidate in allowed_categories
+                and candidate not in category_candidates
+                and not is_ingredient_only
+            ):
+                category_candidates.append(candidate)
+        if len(category_candidates) >= 3:
             break
-    return suggestions
+
+    if not result["is_food"]:
+        main_food = None
+        components = []
+        other_foods = []
+        category_candidates = []
+    elif main_food is None and not legacy_category_response:
+        category_candidates = []
+
+    return {
+        "is_food": result["is_food"],
+        "main_food": main_food,
+        "components": components,
+        "other_foods": other_foods,
+        "category_candidates": category_candidates,
+    }
+
+
+def suggest_food_categories(
+    image_bytes: bytes,
+    mime_type: str,
+    categories: list[str],
+) -> list[dict[str, str | None]]:
+    """Backward-compatible category-only wrapper for existing frontend code."""
+    identity = identify_food_image(image_bytes, mime_type, categories)
+    return [
+        {"label": label, "score": None}
+        for label in identity["category_candidates"]
+    ]
