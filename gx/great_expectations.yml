@@ -102,7 +102,7 @@ fluent_datasources:
     assets:
       clean_2026:
         type: csv
-        filepath_or_buffer: /opt/airflow/data/sample/tkpi_2026_clean.csv
+        filepath_or_buffer: /tmp/nutricare_clean_foods.csv
 notebooks:
 include_rendered_content:
   globally: false

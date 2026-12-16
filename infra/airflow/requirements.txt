@@ -2,3 +2,4 @@ pandas
 psycopg2-binary
 psycopg[binary]
 great-expectations==0.18.19
+beautifulsoup4
