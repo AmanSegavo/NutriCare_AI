@@ -38,7 +38,7 @@ def _gemini_secrets() -> Mapping:
 
 
 def _get_api_key() -> str | None:
-    api_key = os.getenv("GEMINI_API_KEY") or _gemini_secrets().get("api_key")
+    api_key = os.getenv("GEMINI_API_KEY") or _gemini_secrets().get("GEMINI_API_KEY")
     if not isinstance(api_key, str):
         return None
     api_key = api_key.strip()
@@ -50,7 +50,7 @@ def is_gemini_configured() -> bool:
 
 
 def _get_model() -> str:
-    model = os.getenv("GEMINI_MODEL") or _gemini_secrets().get("model")
+    model = os.getenv("GEMINI_MODEL") or _gemini_secrets().get("GEMINI_MODEL")
     if isinstance(model, str) and model.strip():
         return model.strip()
     return DEFAULT_GEMINI_MODEL
@@ -74,6 +74,7 @@ def _create_chat_completion(
         "messages": messages,
         "max_tokens": MAX_OUTPUT_TOKENS,
     }
+
     reasoning_effort = _get_reasoning_effort()
     if reasoning_effort:
         payload["reasoning_effort"] = reasoning_effort
@@ -87,39 +88,70 @@ def _create_chat_completion(
         },
         method="POST",
     )
+
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
-            response_data = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        if error.code == 429:
-            hint = (
-                "Batas permintaan atau kuota Gemini API tercapai. Tunggu "
-                "sebentar atau periksa kuota di Google AI Studio."
+            response_data = json.loads(
+                response.read().decode("utf-8")
             )
+
+    except urllib.error.HTTPError as error:
+        # Ambil respons error asli dari Google
+        raw_error = error.read().decode(
+            "utf-8", errors="replace"
+        )
+
+        try:
+            error_data = json.loads(raw_error)
+            google_error = error_data.get("error", {})
+
+            if isinstance(google_error, dict):
+                error_message = google_error.get(
+                    "message", raw_error
+                )
+                error_status = google_error.get("status", "")
+            else:
+                error_message = raw_error
+                error_status = ""
+
+        except json.JSONDecodeError:
+            error_message = raw_error
+            error_status = ""
+
+        if error.code == 429:
+            hint = " Periksa batas permintaan dan kuota API."
         else:
-            hint = "Periksa API key, nama model, koneksi, dan kuota di Google AI Studio."
+            hint = ""
+
         raise GeminiAIError(
-            f"Permintaan Gemini API gagal (HTTP {error.code}). {hint}"
+            f"Gemini HTTP {error.code} "
+            f"{error_status}: {error_message[:1500]}{hint}"
         ) from error
+
     except (urllib.error.URLError, TimeoutError, OSError) as error:
         raise GeminiAIError(
-            "Gemini API tidak dapat dijangkau. Periksa koneksi internet dan "
-            "coba lagi."
+            "Gemini API tidak dapat dijangkau. "
+            "Periksa koneksi internet dan coba lagi."
         ) from error
+
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise GeminiAIError(
             "Gemini API mengembalikan respons yang tidak valid."
         ) from error
 
     if not isinstance(response_data, dict):
-        raise GeminiAIError("Gemini API mengembalikan respons kosong.")
+        raise GeminiAIError(
+            "Gemini API mengembalikan respons kosong."
+        )
 
     choices = response_data.get("choices")
     content = None
     finish_reason = None
+
     if isinstance(choices, list) and choices and isinstance(choices[0], dict):
         finish_reason = choices[0].get("finish_reason")
         message = choices[0].get("message")
+
         if isinstance(message, dict):
             content = message.get("content")
 
@@ -127,15 +159,21 @@ def _create_chat_completion(
         content = "".join(
             part["text"]
             for part in content
-            if isinstance(part, dict) and isinstance(part.get("text"), str)
+            if isinstance(part, dict)
+            and isinstance(part.get("text"), str)
         )
+
     if not isinstance(content, str) or not content.strip():
         if finish_reason == "length":
             raise GeminiAIError(
-                "Jawaban Gemini API terpotong sebelum selesai. Coba lagi atau "
-                "turunkan reasoning_effort."
+                "Jawaban Gemini API terpotong sebelum selesai. "
+                "Coba lagi atau turunkan reasoning_effort."
             )
-        raise GeminiAIError("Gemini API tidak memberikan jawaban.")
+
+        raise GeminiAIError(
+            "Gemini API tidak memberikan jawaban."
+        )
+
     return content.strip()
 
 
