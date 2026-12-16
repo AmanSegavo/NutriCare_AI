@@ -1,4 +1,8 @@
-"""Server-side Cloudflare Workers AI helpers for nutrition and food images."""
+"""Server-side Gemini API helpers for nutrition and food images.
+
+Uses Google's OpenAI-compatible Chat Completions endpoint, so the request and
+response shape stay the same as before and no extra dependency is required.
+"""
 
 import base64
 import json
@@ -12,64 +16,73 @@ import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
 
-CLOUDFLARE_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+# Google renames models often. Override with GEMINI_MODEL or [gemini].model.
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+# Gemini 3 cannot fully disable thinking; "minimal" keeps latency and cost low.
+# Use "none" for Gemini 2.5 models, or an empty value to omit the parameter.
+DEFAULT_REASONING_EFFORT = "minimal"
+MAX_OUTPUT_TOKENS = 1024
 
 
-class CloudflareAIError(RuntimeError):
-    """Cloudflare configuration, API, or response error safe to show in the UI."""
+class GeminiAIError(RuntimeError):
+    """Gemini configuration, API, or response error safe to show in the UI."""
 
 
-def _get_credentials() -> tuple[str, str] | None:
+def _gemini_secrets() -> Mapping:
     try:
-        settings = st.secrets.get("cloudflare", {})
+        settings = st.secrets.get("gemini", {})
     except StreamlitSecretNotFoundError:
         settings = {}
-    if not isinstance(settings, Mapping):
-        settings = {}
+    return settings if isinstance(settings, Mapping) else {}
 
-    api_token = (
-        os.getenv("CLOUDFLARE_API_TOKEN")
-        or os.getenv("API_KEY")
-        or settings.get("api_token")
-    )
-    account_id = (
-        os.getenv("CLOUDFLARE_ACCOUNT_ID")
-        or os.getenv("ID")
-        or settings.get("account_id")
-    )
-    if not isinstance(api_token, str) or not isinstance(account_id, str):
+
+def _get_api_key() -> str | None:
+    api_key = os.getenv("GEMINI_API_KEY") or _gemini_secrets().get("api_key")
+    if not isinstance(api_key, str):
         return None
-
-    api_token = api_token.strip()
-    account_id = account_id.strip()
-    return (api_token, account_id) if api_token and account_id else None
+    api_key = api_key.strip()
+    return api_key or None
 
 
-def is_cloudflare_configured() -> bool:
-    return _get_credentials() is not None
+def is_gemini_configured() -> bool:
+    return _get_api_key() is not None
+
+
+def _get_model() -> str:
+    model = os.getenv("GEMINI_MODEL") or _gemini_secrets().get("model")
+    if isinstance(model, str) and model.strip():
+        return model.strip()
+    return DEFAULT_GEMINI_MODEL
+
+
+def _get_reasoning_effort() -> str | None:
+    value = os.getenv("GEMINI_REASONING_EFFORT")
+    if value is None:
+        value = _gemini_secrets().get("reasoning_effort", DEFAULT_REASONING_EFFORT)
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
 
 
 def _create_chat_completion(
-    api_token: str,
-    account_id: str,
+    api_key: str,
     messages: list[dict[str, Any]],
 ) -> str:
-    url = (
-        "https://api.cloudflare.com/client/v4/accounts/"
-        f"{account_id}/ai/v1/chat/completions"
-    )
+    payload: dict[str, Any] = {
+        "model": _get_model(),
+        "messages": messages,
+        "max_tokens": MAX_OUTPUT_TOKENS,
+    }
+    reasoning_effort = _get_reasoning_effort()
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
+
     request = urllib.request.Request(
-        url,
-        data=json.dumps(
-            {
-                "model": CLOUDFLARE_MODEL,
-                "messages": messages,
-                "max_tokens": 512,
-                "temperature": 0.2,
-            }
-        ).encode("utf-8"),
+        f"{GEMINI_BASE_URL}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
         headers={
-            "Authorization": f"Bearer {api_token}",
+            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         },
         method="POST",
@@ -78,35 +91,37 @@ def _create_chat_completion(
         with urllib.request.urlopen(request, timeout=60) as response:
             response_data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
-        raise CloudflareAIError(
-            f"Permintaan Cloudflare Workers AI gagal (HTTP {error.code}). "
-            "Periksa token, izin Workers AI, koneksi, model, dan kuota akun."
+        if error.code == 429:
+            hint = (
+                "Batas permintaan atau kuota Gemini API tercapai. Tunggu "
+                "sebentar atau periksa kuota di Google AI Studio."
+            )
+        else:
+            hint = "Periksa API key, nama model, koneksi, dan kuota di Google AI Studio."
+        raise GeminiAIError(
+            f"Permintaan Gemini API gagal (HTTP {error.code}). {hint}"
         ) from error
     except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise CloudflareAIError(
-            "Cloudflare Workers AI tidak dapat dijangkau. Periksa koneksi internet "
-            "dan coba lagi."
+        raise GeminiAIError(
+            "Gemini API tidak dapat dijangkau. Periksa koneksi internet dan "
+            "coba lagi."
         ) from error
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise CloudflareAIError(
-            "Cloudflare Workers AI mengembalikan respons yang tidak valid."
+        raise GeminiAIError(
+            "Gemini API mengembalikan respons yang tidak valid."
         ) from error
 
-    if not isinstance(response_data, dict) or response_data.get("success") is False:
-        raise CloudflareAIError("Cloudflare Workers AI mengembalikan respons gagal.")
+    if not isinstance(response_data, dict):
+        raise GeminiAIError("Gemini API mengembalikan respons kosong.")
 
-    result = response_data.get("result", response_data)
-    if not isinstance(result, dict):
-        raise CloudflareAIError("Cloudflare Workers AI mengembalikan respons kosong.")
-
-    choices = result.get("choices")
+    choices = response_data.get("choices")
     content = None
+    finish_reason = None
     if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        finish_reason = choices[0].get("finish_reason")
         message = choices[0].get("message")
         if isinstance(message, dict):
             content = message.get("content")
-    if content is None:
-        content = result.get("response")
 
     if isinstance(content, list):
         content = "".join(
@@ -115,7 +130,12 @@ def _create_chat_completion(
             if isinstance(part, dict) and isinstance(part.get("text"), str)
         )
     if not isinstance(content, str) or not content.strip():
-        raise CloudflareAIError("Cloudflare Workers AI tidak memberikan jawaban.")
+        if finish_reason == "length":
+            raise GeminiAIError(
+                "Jawaban Gemini API terpotong sebelum selesai. Coba lagi atau "
+                "turunkan reasoning_effort."
+            )
+        raise GeminiAIError("Gemini API tidak memberikan jawaban.")
     return content.strip()
 
 
@@ -123,15 +143,11 @@ def _generate_answer(
     system_instruction: str,
     user_content: str | list[dict[str, Any]],
 ) -> str:
-    credentials = _get_credentials()
-    if credentials is None:
-        raise CloudflareAIError(
-            "CLOUDFLARE_API_TOKEN dan CLOUDFLARE_ACCOUNT_ID belum dikonfigurasi."
-        )
-    api_token, account_id = credentials
+    api_key = _get_api_key()
+    if api_key is None:
+        raise GeminiAIError("GEMINI_API_KEY belum dikonfigurasi.")
     return _create_chat_completion(
-        api_token,
-        account_id,
+        api_key,
         [
             {"role": "system", "content": system_instruction},
             {"role": "user", "content": user_content},
@@ -163,7 +179,7 @@ def generate_nutrition_answer(
     )
     response = response.strip()
     if not response:
-        raise CloudflareAIError("Cloudflare Workers AI mengembalikan jawaban kosong.")
+        raise GeminiAIError("Gemini API mengembalikan jawaban kosong.")
     return response
 
 
@@ -185,8 +201,8 @@ def correct_food_search_query(query: str) -> str | None:
     if not suggestion or suggestion.casefold() == "no_suggestion":
         return None
     if len(suggestion) > 120:
-        raise CloudflareAIError(
-            "Cloudflare AI mengembalikan koreksi pencarian yang terlalu panjang."
+        raise GeminiAIError(
+            "Gemini API mengembalikan koreksi pencarian yang terlalu panjang."
         )
     if suggestion.casefold() == original.casefold():
         return None
@@ -214,8 +230,8 @@ def extract_food_image_query(question: str) -> str | None:
     if not food_name or food_name.casefold() == "no_food":
         return None
     if len(food_name) > 120 or "\n" in food_name or "\r" in food_name:
-        raise CloudflareAIError(
-            "Cloudflare AI mengembalikan nama makanan yang tidak valid."
+        raise GeminiAIError(
+            "Gemini API mengembalikan nama makanan yang tidak valid."
         )
     return food_name
 
@@ -230,13 +246,11 @@ def identify_food_image(
     The returned main_food is the dish identity. Components such as egg or
     vegetables are kept separately and must not replace the main dish.
     """
-    credentials = _get_credentials()
-    if credentials is None:
-        raise CloudflareAIError(
-            "CLOUDFLARE_API_TOKEN dan CLOUDFLARE_ACCOUNT_ID belum dikonfigurasi."
-        )
+    api_key = _get_api_key()
+    if api_key is None:
+        raise GeminiAIError("GEMINI_API_KEY belum dikonfigurasi.")
     if not categories:
-        raise CloudflareAIError("Kategori makanan belum tersedia di database.")
+        raise GeminiAIError("Kategori makanan belum tersedia di database.")
     if mime_type not in {"image/jpeg", "image/png", "image/webp"}:
         raise ValueError("Format gambar harus JPEG, PNG, atau WebP.")
     if not image_bytes or len(image_bytes) > 10 * 1024 * 1024:
@@ -265,8 +279,7 @@ def identify_food_image(
 
     image_data = base64.b64encode(image_bytes).decode("ascii")
     response = _create_chat_completion(
-        credentials[0],
-        credentials[1],
+        api_key,
         [
             {
                 "role": "system",
@@ -304,12 +317,12 @@ def identify_food_image(
     try:
         result: Any = json.loads(cleaned_response)
     except json.JSONDecodeError as error:
-        raise CloudflareAIError(
-            "Jawaban identifikasi gambar dari Cloudflare AI bukan JSON yang valid."
+        raise GeminiAIError(
+            "Jawaban identifikasi gambar dari Gemini API bukan JSON yang valid."
         ) from error
 
     if not isinstance(result, dict):
-        raise CloudflareAIError("Format hasil identifikasi gambar tidak valid.")
+        raise GeminiAIError("Format hasil identifikasi gambar tidak valid.")
 
     # Keep accepting the old response shape while the frontend is migrated.
     legacy_category_response = (
@@ -325,25 +338,25 @@ def identify_food_image(
         }
 
     if not isinstance(result.get("is_food"), bool):
-        raise CloudflareAIError("Format hasil identifikasi gambar tidak valid.")
+        raise GeminiAIError("Format hasil identifikasi gambar tidak valid.")
 
     def clean_name(value: Any, field_name: str) -> str | None:
         if value is None:
             return None
         if not isinstance(value, str):
-            raise CloudflareAIError(f"Field {field_name} harus berupa teks.")
+            raise GeminiAIError(f"Field {field_name} harus berupa teks.")
         value = value.strip().strip("\"'")
         if not value:
             return None
         if len(value) > 120 or "\n" in value or "\r" in value:
-            raise CloudflareAIError(f"Nama pada field {field_name} tidak valid.")
+            raise GeminiAIError(f"Nama pada field {field_name} tidak valid.")
         return value
 
     def clean_name_list(value: Any, field_name: str, maximum: int) -> list[str]:
         if value is None:
             return []
         if not isinstance(value, list):
-            raise CloudflareAIError(f"Field {field_name} harus berupa daftar.")
+            raise GeminiAIError(f"Field {field_name} harus berupa daftar.")
         output: list[str] = []
         seen: set[str] = set()
         for item in value:
@@ -363,7 +376,7 @@ def identify_food_image(
     if raw_candidates is None:
         raw_candidates = []
     if not isinstance(raw_candidates, list):
-        raise CloudflareAIError("Field category_candidates harus berupa daftar.")
+        raise GeminiAIError("Field category_candidates harus berupa daftar.")
 
     allowed_categories = set(categories)
     ingredient_names = {name.casefold() for name in components}

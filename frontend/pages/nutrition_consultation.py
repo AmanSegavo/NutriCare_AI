@@ -5,11 +5,11 @@ from typing import Any
 import streamlit as st
 
 from frontend.database import get_daily_totals
-from frontend.cloudflare_ai import (
-    CloudflareAIError,
+from frontend.gemini_ai import (
+    GeminiAIError,
     extract_food_image_query,
     generate_nutrition_answer,
-    is_cloudflare_configured,
+    is_gemini_configured,
 )
 from frontend.food_images import FoodImageSearchError, search_openverse_food_image
 from frontend.nutrition import get_daily_targets, local_today
@@ -59,7 +59,7 @@ def answer_question_with_ai(
     totals: dict[str, float],
     targets: dict[str, float],
 ) -> str:
-    if not is_cloudflare_configured():
+    if not is_gemini_configured():
         return answer_question(question, totals, targets)
     return generate_nutrition_answer(question, totals, targets)
 
@@ -67,11 +67,11 @@ def answer_question_with_ai(
 def food_image_for_question(
     question: str,
 ) -> tuple[dict[str, str] | None, str | None]:
-    if not is_cloudflare_configured():
+    if not is_gemini_configured():
         return None, None
     try:
         food_name = extract_food_image_query(question)
-    except CloudflareAIError as error:
+    except GeminiAIError as error:
         return None, f"Gambar makanan tidak dapat dicari: {error}"
     if not food_name:
         return None, None
@@ -108,16 +108,16 @@ def render_chat_messages(messages: list[dict[str, Any]]) -> None:
 
 def render(user: dict[str, Any], profile: dict[str, Any]) -> None:
     st.title("Asisten nutrisi")
-    if is_cloudflare_configured():
+    if is_gemini_configured():
         st.info(
-            "Cloudflare Workers AI menjawab berdasarkan pertanyaan dan ringkasan "
+            "Gemini API menjawab berdasarkan pertanyaan dan ringkasan "
             "asupan hari ini. Jika pertanyaan menyebut makanan, namanya juga "
             "digunakan untuk mencari gambar berlisensi di Openverse. "
             "Jawaban bersifat informasi umum, bukan diagnosis medis."
         )
     else:
         st.info(
-            "Cloudflare Workers AI belum dikonfigurasi. Asisten menggunakan "
+            "Gemini API belum dikonfigurasi. Asisten menggunakan "
             "panduan sederhana berbasis aturan."
         )
     totals = get_daily_totals(user["user_id"], local_today())
@@ -134,7 +134,7 @@ def render(user: dict[str, Any], profile: dict[str, Any]) -> None:
     if question:
         try:
             response = answer_question_with_ai(question, totals, targets)
-        except CloudflareAIError as error:
+        except GeminiAIError as error:
             st.error(f"Asisten AI tidak dapat menjawab: {error}")
             return
         image, image_notice = food_image_for_question(question)

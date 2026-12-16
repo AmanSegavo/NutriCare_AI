@@ -32,9 +32,9 @@ The deployed interface currently uses Indonesian labels. AI and database-backed 
 - Food search using the TKPI food database, meal portions, and daily intake history.
 - Estimated BMR, TDEE, nutrition targets, and meal portions based on the user's profile.
 - Camera capture or photo upload for food-category suggestions. Users must confirm a database food before logging a meal.
-- A Cloudflare Workers AI nutrition chatbot. When a question names a food, the chatbot can show a licensed Openverse image with attribution.
+- A Gemini API nutrition chatbot. When a question names a food, the chatbot can show a licensed Openverse image with attribution.
 - AI-assisted spelling correction when a direct food search has no results.
-- Optional local CNN inference when Cloudflare Workers AI is not configured.
+- Optional local CNN inference when the Gemini API is not configured.
 
 ## System flow
 
@@ -42,7 +42,7 @@ The deployed interface currently uses Indonesian labels. AI and database-backed 
 flowchart TD
     USER["User"] --> APP["Streamlit app<br/>Community Cloud or local Docker"]
     APP --> PG["PostgreSQL on Aiven<br/>primary application database"]
-    APP --> AI["Cloudflare Workers AI<br/>optional"]
+    APP --> AI["Gemini API<br/>optional"]
     APP --> OPENVERSE["Openverse<br/>licensed image search"]
     CSV["Cleaned TKPI CSV"] --> VALIDATE["Validate data"]
     VALIDATE --> IMPORT["Import / upsert"]
@@ -60,7 +60,7 @@ flowchart TD
 2. The user searches for food, captures/uploads a photo for category suggestions, or asks the chatbot a nutrition question.
 3. The Streamlit app reads and writes application data in PostgreSQL on Aiven. Food search currently uses a case-insensitive substring query against PostgreSQL; it does **not** use Elasticsearch.
 4. The user selects a food from the database and confirms the portion before a meal is saved. Photo recognition only suggests a category; it does not log a meal automatically.
-5. When configured, Cloudflare Workers AI receives chatbot questions, the day's intake summary, and food photos submitted for image analysis. For a food-related chat question, the extracted food name is also searched through Openverse. User photos are not persisted by the app.
+5. When configured, the Gemini API receives chatbot questions, the day's intake summary, and food photos submitted for image analysis. For a food-related chat question, the extracted food name is also searched through Openverse. User photos are not persisted by the app.
 
 ### Food-data import and analytics flow
 
@@ -116,11 +116,12 @@ Create a root `.env` file for Docker Compose:
 
 ```dotenv
 DATABASE_URL=postgresql://USER:PASSWORD@HOST:PORT/DATABASE?sslmode=require
-API_KEY=YOUR_CLOUDFLARE_API_TOKEN
-ID=YOUR_CLOUDFLARE_ACCOUNT_ID
+GEMINI_API_KEY=YOUR_GEMINI_API_KEY
+# Optional: override the default model (see Google AI Studio for current names)
+# GEMINI_MODEL=gemini-3.8-flash
 ```
 
-`DATABASE_URL` is required. Use the SSL-enabled URL provided by Aiven. `API_KEY` and `ID` are optional and enable Cloudflare Workers AI. `AIRFLOW_DATABASE_URL` is optional; when omitted, Airflow uses `DATABASE_URL` for its metadata database as well. A separate metadata database is preferable for longer-term use. Never commit `.env`, database URLs, tokens, or passwords.
+`DATABASE_URL` is required. Use the SSL-enabled URL provided by Aiven. `GEMINI_API_KEY` is optional and enables the Gemini API features; create a key in Google AI Studio. `AIRFLOW_DATABASE_URL` is optional; when omitted, Airflow uses `DATABASE_URL` for its metadata database as well. A separate metadata database is preferable for longer-term use. Never commit `.env`, database URLs, tokens, or passwords.
 
 For direct Streamlit execution or Streamlit Community Cloud, copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and enter the required values there. Docker Compose passes values from the root `.env`.
 
@@ -182,21 +183,20 @@ For Streamlit Community Cloud, select `streamlit_app.py` as the entry point, pro
 [database]
 url = "YOUR_POSTGRESQL_URL"
 
-[cloudflare]
-api_token = "YOUR_CLOUDFLARE_API_TOKEN"
-account_id = "YOUR_CLOUDFLARE_ACCOUNT_ID"
+[gemini]
+api_key = "YOUR_GEMINI_API_KEY"
 ```
 
 ## Privacy and limitations
 
 - Nutrition calculations are estimates based on the user profile and logged meals, not medical advice.
-- Photos are not stored by the app. If Cloudflare AI is configured, submitted food photos are sent to Cloudflare for analysis; otherwise, the optional local CNN may be used.
-- Chat questions and daily intake summaries are sent to Cloudflare Workers AI when configured. The model used is `@cf/meta/llama-4-scout-17b-16e-instruct`; Cloudflare pricing and data policies may apply.
+- Photos are not stored by the app. If the Gemini API is configured, submitted food photos are sent to Google for analysis; otherwise, the optional local CNN may be used.
+- Chat questions and daily intake summaries are sent to the Gemini API when configured. The default model is `gemini-3.8-flash` (override with `GEMINI_MODEL`). On Google's free tier, submitted content may be used to improve Google products; the paid tier does not use it for that. Check Google's current terms before using real user data.
 - For food-related questions, the extracted food name is sent to Openverse for licensed image search. Displayed images include source attribution and license information.
 - Elasticsearch receives local copies of profile and meal-history data. Credential-like columns are filtered, but access to Elasticsearch and Kibana must still be restricted.
 - Passwords are stored as PBKDF2 hashes. Password reset is not available in this MVP.
 - A food must have complete nutrient values in the database before it can be logged.
-- Without Cloudflare, the chatbot uses simple rule-based responses.
+- Without a Gemini API key, the chatbot uses simple rule-based responses.
 
 ## Optional dataset image review
 

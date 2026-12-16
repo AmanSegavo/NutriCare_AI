@@ -244,9 +244,9 @@ The following technologies are proposed for the initial development.
 | Programming Language | Python | Main application development |
 | Frontend | Streamlit | User interface and dashboard |
 | Backend | FastAPI | API development and integration |
-| Vision AI | Cloudflare Workers AI (Llama 4 Scout) | Food image category suggestions |
+| Vision AI | Gemini API (Google) | Food image category suggestions |
 | Alternative Vision AI | OpenAI Vision | Alternative image recognition provider |
-| AI Agent | Cloudflare Workers AI (Llama 4 Scout) | Nutritional consultation |
+| AI Agent | Gemini API (Google) | Nutritional consultation |
 | Nutrition Engine | Python, Pandas, NumPy | Nutritional calculations |
 | Database | PostgreSQL | Structured application data |
 | Data Exploration | Jupyter Notebook | Data analysis and experimentation |

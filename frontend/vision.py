@@ -10,8 +10,8 @@ import numpy as np
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from frontend.cloudflare_ai import (
-    is_cloudflare_configured,
+from frontend.gemini_ai import (
+    is_gemini_configured,
     suggest_food_categories,
 )
 
@@ -149,9 +149,9 @@ def predict_food_categories(
     mime_type: str = "image/jpeg",
     categories: list[str] | None = None,
 ) -> list[dict[str, float | str | None]] | None:
-    """Return category suggestions from Cloudflare AI or the configured local model."""
+    """Return category suggestions from Gemini API or the configured local model."""
     image_values = _read_image(image_bytes)
-    if is_cloudflare_configured():
+    if is_gemini_configured():
         return suggest_food_categories(image_bytes, mime_type, categories or [])
 
     paths = _resolve_model_paths()

@@ -32,8 +32,8 @@ services:
       dockerfile: frontend/Dockerfile
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env to your PostgreSQL connection URL}
-      CLOUDFLARE_API_TOKEN: ${API_KEY:-}
-      CLOUDFLARE_ACCOUNT_ID: ${ID:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
     ports:
       - "127.0.0.1:8501:8501"
     volumes:

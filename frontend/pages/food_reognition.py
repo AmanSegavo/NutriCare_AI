@@ -14,11 +14,11 @@ from frontend.database import (
     search_foods,
     search_foods_by_category,
 )
-from frontend.cloudflare_ai import (
-    CloudflareAIError,
+from frontend.gemini_ai import (
+    GeminiAIError,
     correct_food_search_query,
     identify_food_image,
-    is_cloudflare_configured,
+    is_gemini_configured,
 )
 from frontend.food_images import FoodImageSearchError, search_openverse_food_image
 from frontend.meal_labels import MEAL_LABELS, meal_label
@@ -264,9 +264,9 @@ def _render_local_category_predictions(
 
 def _render_photo_flow(user: dict[str, Any]) -> None:
     st.subheader("Kenali makanan dari foto")
-    if is_cloudflare_configured():
+    if is_gemini_configured():
         st.caption(
-            "Foto dikirim ke Cloudflare Workers AI untuk mengenali hidangan utama "
+            "Foto dikirim ke Gemini API untuk mengenali hidangan utama "
             "dan komponennya. Foto tidak disimpan oleh aplikasi. Periksa hasil "
             "identifikasi sebelum mencatat makanan."
         )
@@ -288,7 +288,7 @@ def _render_photo_flow(user: dict[str, Any]) -> None:
 
     try:
         categories = get_food_categories()
-        if is_cloudflare_configured():
+        if is_gemini_configured():
             identification = identify_food_image(
                 image_bytes,
                 uploaded_image.type,
@@ -303,7 +303,7 @@ def _render_photo_flow(user: dict[str, Any]) -> None:
             )
             _render_local_category_predictions(user, predictions)
     except (
-        CloudflareAIError,
+        GeminiAIError,
         FileNotFoundError,
         ImportError,
         OSError,
@@ -333,10 +333,10 @@ def _render_manual_flow(user: dict[str, Any]) -> None:
         results = search_foods(query, limit=10)
         st.session_state.pop(correction_key, None)
         st.session_state.pop(correction_food_key, None)
-        if not results and is_cloudflare_configured():
+        if not results and is_gemini_configured():
             try:
                 corrected_query = correct_food_search_query(query)
-            except CloudflareAIError as error:
+            except GeminiAIError as error:
                 st.warning(f"Koreksi ejaan AI tidak tersedia: {error}")
             else:
                 if corrected_query:
@@ -401,17 +401,17 @@ def _render_assistant(
     targets: dict[str, float],
 ) -> None:
     st.subheader("Asisten nutrisi")
-    if is_cloudflare_configured():
+    if is_gemini_configured():
         st.info(
-            "Asisten menggunakan Cloudflare Workers AI dan ringkasan asupan hari ini. "
+            "Asisten menggunakan Gemini API dan ringkasan asupan hari ini. "
             "Jika pertanyaan menyebut makanan, namanya juga digunakan untuk "
             "mencari gambar berlisensi di Openverse. "
             "Jawaban bersifat informasi umum, bukan diagnosis medis."
         )
     else:
         st.info(
-            "Asisten berbasis aturan sederhana. Konfigurasikan token Cloudflare "
-            "Workers AI untuk mengaktifkan jawaban AI."
+            "Asisten berbasis aturan sederhana. Konfigurasikan GEMINI_API_KEY "
+            "untuk mengaktifkan jawaban AI."
         )
     messages = st.session_state.setdefault(
         f"home_assistant_messages_{user['user_id']}", []
@@ -426,7 +426,7 @@ def _render_assistant(
     if question:
         try:
             response = answer_question_with_ai(question, totals, targets)
-        except CloudflareAIError as error:
+        except GeminiAIError as error:
             st.error(f"Asisten AI tidak dapat menjawab: {error}")
             return
         image, image_notice = food_image_for_question(question)

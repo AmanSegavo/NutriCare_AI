@@ -124,7 +124,7 @@ def test_food_image_for_question_returns_licensed_image(monkeypatch):
     }
     monkeypatch.setattr(
         nutrition_consultation,
-        "is_cloudflare_configured",
+        "is_gemini_configured",
         lambda: True,
     )
     monkeypatch.setattr(
@@ -149,7 +149,7 @@ def test_food_image_for_question_returns_licensed_image(monkeypatch):
 def test_food_image_for_question_skips_non_food_queries(monkeypatch):
     monkeypatch.setattr(
         nutrition_consultation,
-        "is_cloudflare_configured",
+        "is_gemini_configured",
         lambda: True,
     )
     monkeypatch.setattr(
