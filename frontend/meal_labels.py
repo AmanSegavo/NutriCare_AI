@@ -4,7 +4,7 @@ MEAL_LABELS = {
     "breakfast": "Sarapan",
     "lunch": "Makan siang",
     "dinner": "Makan malam",
-    "snack": "Camilan",
+    "afternoon_snack": "Camilan",
 }
 
 
